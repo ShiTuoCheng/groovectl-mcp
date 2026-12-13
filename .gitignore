@@ -1,0 +1,10 @@
+node_modules/
+.wrangler/
+.wrangler-dist/
+.dev.vars
+.env
+.env.*
+!.dev.vars.example
+coverage/
+.DS_Store
+*.log

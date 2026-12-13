@@ -1,0 +1,150 @@
+# groovectl-mcp
+
+通用远程 Discogs MCP Server（Cloudflare Workers + Stateless Streamable HTTP + OAuth 2.1），一套部署同时适配 **Gemini（网页版 & App）**、**Claude（Web / Desktop / Mobile）**、**ChatGPT（网页版 & App）** 以及本地 MCP 客户端。
+
+核心业务逻辑直接复用同级目录 `../crateflow` 导出的纯 Web 标准子路径 **`groovectl/core`**（`DiscogsClient`、各领域 `Service`、Zod schemas 与 `parseMarketplacePage`），并在 Workers 端对 Marketplace 网页商品列表做轻量原生 `fetch` 封装。
+
+---
+
+## 架构概览
+
+```text
+Gemini / Claude / ChatGPT / 本地 MCP 客户端
+          │  Streamable HTTP (POST /mcp) + OAuth 2.1 (PKCE + DCR + Refresh Token)
+          ▼
+Cloudflare Worker (`groovectl-mcp`)
+  ├── /.well-known/oauth-protected-resource/mcp (RFC 9728)
+  ├── /.well-known/oauth-authorization-server (RFC 8414)
+  ├── /oauth/register & /oauth/token          (RFC 7591 / OAuth 2.1, KV 存储授权)
+  ├── /authorize                              (个人口令确认页，恒定时间校验 + 浏览器绑定 Cookie)
+  └── /mcp                                    (无状态 MCP Server: 15 Tools + 3 Prompts + 内置指令)
+          │
+          ├── groovectl/core  ──▶ https://api.discogs.com (使用 Worker Secret `DISCOGS_TOKEN`)
+          └── Workers fetch   ──▶ https://www.discogs.com/sell/release/<id> (无 Token / 无 Cookie / 不重试)
+```
+
+---
+
+## 快速开始
+
+### 1. 构建 `crateflow` 的 `groovectl/core`
+
+```bash
+cd ../crateflow
+pnpm build
+```
+
+> 说明：当前 `package.json` 通过 `"groovectl": "file:../crateflow"` 直接链接本地 `crateflow`。后续 `groovectl` 发布含 `./core` 导出的 npm 版本后，可切换为正式版本号（如 `"^0.3.0"`）。
+
+### 2. 安装依赖
+
+```bash
+cd ../groovectl-mcp
+pnpm install
+```
+
+### 3. 本地开发与验证
+
+```bash
+cp .dev.vars.example .dev.vars
+# 编辑 .dev.vars，填入你的 DISCOGS_TOKEN 和自定义 MCP_AUTH_PASSPHRASE
+
+pnpm check   # typecheck + lint + format:check + vitest + wrangler dry-run
+pnpm dev     # 启动本地 http://localhost:8787
+```
+
+访问 `http://localhost:8787/health` 可确认服务健康状态。
+
+---
+
+## 部署到 Cloudflare Workers（免费额度即可）
+
+### 第一步：登录 Cloudflare 并创建 `OAUTH_KV`
+
+```bash
+pnpm exec wrangler login
+pnpm exec wrangler kv namespace create OAUTH_KV
+```
+
+将返回的 KV namespace `id` 填入 [`wrangler.jsonc`](wrangler.jsonc) 中的 `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"`。
+
+### 第二步：配置 Worker Secrets
+
+```bash
+pnpm exec wrangler secret put DISCOGS_TOKEN
+pnpm exec wrangler secret put MCP_AUTH_PASSPHRASE
+```
+
+- `DISCOGS_TOKEN`：你的 Discogs Personal Access Token（可在 Discogs → Settings → Developers 生成）。
+- `MCP_AUTH_PASSPHRASE`：你在浏览器 OAuth 授权确认页输入的个人口令（建议 16 位以上随机字符串）。
+- 可选：如果你绑定了自定义域名，建议在 `wrangler.jsonc` 的 `vars` 中固定 `MCP_RESOURCE_URL`（如 `"https://mcp.yourdomain.com/mcp"`）。
+
+### 第三步：部署
+
+```bash
+pnpm deploy
+```
+
+部署成功后会获得类似 `https://groovectl-mcp.<你的子域名>.workers.dev` 的地址，你的远程 MCP 入口即为：
+
+```text
+https://groovectl-mcp.<你的子域名>.workers.dev/mcp
+```
+
+---
+
+## 客户端接入指南
+
+在下列任意客户端添加 **Remote MCP Server**，URL 填写 `https://groovectl-mcp.<你的子域名>.workers.dev/mcp`，认证方式选择 **OAuth**（自动通过 `/.well-known/oauth-protected-resource` 完成发现与动态客户端注册）。首次连接会跳转至 `/authorize`，输入你的 `MCP_AUTH_PASSPHRASE` 点击 **Approve** 即可完成授权并自动续期：
+
+- **ChatGPT（网页版 & App）**：Settings → Connectors / Apps → Add MCP Server → 填入 `/mcp` URL → OAuth 登录。
+- **Claude（Web / Desktop / Mobile）**：Settings → Connectors → Add custom connector → 填入 `/mcp` URL → OAuth 授权。
+- **Gemini（网页版 / App / Gemini CLI）**：在 MCP / Extensions 集成中添加 Remote MCP Server，填入 `/mcp` URL 并完成 OAuth 授权。
+- **本地开发调试（MCP Inspector）**：
+  ```bash
+  npx @modelcontextprotocol/inspector
+  ```
+  选择 **Streamable HTTP**，输入 `http://localhost:8787/mcp` 或线上 `/mcp` URL。
+
+---
+
+## 提供的工具与 Prompts
+
+### 只读工具（10 个，均标注 `readOnlyHint: true`）
+
+| 工具名                            | 用途                                                                                                                                  |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `discogs_search`                  | 按关键词、艺人、唱片名、厂牌、编号 (`catno`)、条码 (`barcode`)、国家、年份、格式搜索 Discogs                                          |
+| `discogs_release_get`             | 获取具体 Release 的完整压片信息（格式/克重/折页、厂牌与编号、制作公司、矩阵号/条码、曲目、备注、社区 have/want/评分、最低价与在售数） |
+| `discogs_master_get`              | 获取 Master 元数据，并按国家、格式、厂牌、年份筛选/排序所有版本（含社区 have/want）                                                   |
+| `discogs_artist_or_label`         | 查看 Artist 或 Label 详情及发行目录                                                                                                   |
+| `discogs_collection_read`         | 查看收藏夹列表、自定义字段/下拉选项、是否已拥有某版 (`contains`)、收藏列表（支持本地关键词筛选）、收藏估值                            |
+| `discogs_wantlist_read`           | 查看心愿单（支持本地关键词筛选与有界翻页）                                                                                            |
+| `discogs_user_and_lists`          | 查看用户主页与精选列表（`profile` / `lists` / `list_get`）                                                                            |
+| `discogs_marketplace_pricing`     | 官方 API 行情：`stats`（最低价与在售数）、`price_suggestions`（各品相建议价）、`fee`（卖家手续费估算）                                |
+| `discogs_marketplace_browse`      | 浏览某版在售商品列表（`offers`，尽最大努力网页读取，非 API 验证）、卖家店铺库存（`inventory`）、单件商品 API 核验（`listing_get`）    |
+| `discogs_marketplace_orders_read` | 查看卖家订单列表、订单详情与订单消息                                                                                                  |
+
+### 写入工具（5 个，全部支持 `dryRun: true` 预览）
+
+| 工具名                              | 用途                                                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
+| `discogs_release_rating_write`      | 设置（1–5 星）或移除自己的 Release 评分                                                              |
+| `discogs_collection_write`          | 添加/更新/移除收藏副本、创建/重命名/删除自定义文件夹（保护 0/1 系统文件夹）、设置自定义字段/备注     |
+| `discogs_wantlist_write`            | 添加/更新/移除心愿单条目                                                                             |
+| `discogs_marketplace_listing_write` | 创建上架（默认 `Draft`）、合并更新（保留未改动字段，对 `Sold`/`Expired` 强制要求显式状态）、删除上架 |
+| `discogs_marketplace_orders_write`  | 更新卖家订单状态/运费，或发送订单消息                                                                |
+
+### 内置 Prompts（3 个）
+
+- `identify_pressing`：按目录号/条码/矩阵号/版本筛选系统化定位具体压片版本
+- `evaluate_market_deal`：结合官方行情、按发货地与品相筛选商品并用官方 API 复核推荐
+- `audit_collection`：巡检收藏文件夹、估值、查重与检索
+
+---
+
+## 安全与边界说明
+
+- **个人单用户隔离**：所有 `/mcp` 请求均需有效 OAuth 2.1 Bearer Token；授权页使用 `@cloudflare/workers-oauth-provider` 内置单次句柄 + `__Host-` 浏览器绑定 Cookie + 严格 CSP（`frame-ancestors 'none'`）+ `X-Frame-Options: DENY` + SHA-256 恒定时间口令校验。
+- **密钥零泄露**：`DISCOGS_TOKEN` 与 `MCP_AUTH_PASSPHRASE` 仅存于 Cloudflare Worker Secrets，不入库、不返回客户端，并在错误格式化层自动脱敏（`[REDACTED]`）。
+- **明确边界**：不执行下单/结账/修改购物车、不自行换算汇率、不保存历史价格、不运行后台轮询盯盘；Marketplace 网页读取不带 Token/Cookie、不跟随重定向、遇到 403/Challenge 立即停止并回退官方 API。

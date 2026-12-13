@@ -1,0 +1,9 @@
+# Local development secrets for `pnpm dev` (`wrangler dev`).
+# Copy this file to `.dev.vars` (gitignored) and fill in your values.
+# For production, set them with `pnpm exec wrangler secret put <NAME>`.
+
+DISCOGS_TOKEN=your_discogs_personal_access_token
+MCP_AUTH_PASSPHRASE=choose_a_strong_personal_passphrase_at_least_16_chars
+
+# Optional: pin canonical MCP resource URL in production (recommended if using a custom domain)
+# MCP_RESOURCE_URL=https://groovectl-mcp.your-subdomain.workers.dev/mcp
