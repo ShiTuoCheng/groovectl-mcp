@@ -93,7 +93,7 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
 
 - **ChatGPT（网页版 & App）**：Settings → Connectors / Apps → Add MCP Server → 填入 `/mcp` URL → OAuth 登录。
 - **Claude（Web / Desktop / Mobile）**：Settings → Connectors → Add custom connector → 填入 `/mcp` URL → OAuth 授权。
-- **Gemini（网页版 / App / Gemini CLI）**：在 MCP / Extensions 集成中添加 Remote MCP Server，填入 `/mcp` URL 并完成 OAuth 授权。
+- **Gemini（网页版 & App）**：打开 [gemini.google.com](https://gemini.google.com) → **Settings → Connected Apps → Custom apps → Add a custom app**（或前往 [gemini.google.com/devmode](https://gemini.google.com/devmode) 开发者模式测试），填入 `/mcp` URL 并完成 OAuth 授权；绑定后网页版与 App 均可直接用 `@应用名` 调用（需个人 Google 账号并开启 Gemini Apps Activity）。
 - **本地开发调试（MCP Inspector）**：
   ```bash
   npx @modelcontextprotocol/inspector

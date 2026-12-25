@@ -3,7 +3,7 @@
   "name": "groovectl-mcp",
   "main": "src/index.ts",
   "compatibility_date": "2026-11-28",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat", "global_fetch_strictly_public"],
   "observability": {
     "enabled": true,
     "logs": {
