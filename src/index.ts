@@ -66,6 +66,7 @@ export function createOAuthProvider(resourceUrl: string): OAuthProvider<Env> {
     scopesSupported: ["discogs:read", "discogs:write"],
     requiredScopes: ["discogs:read", "discogs:write"],
     allowPrivateUseRedirectUris: true,
+    clientIdMetadataDocumentEnabled: true,
     accessTokenTTL: ONE_HOUR_SECONDS,
     refreshTokenTTL: THIRTY_DAYS_SECONDS,
     refreshTokenIdleTTL: THIRTY_DAYS_SECONDS,
