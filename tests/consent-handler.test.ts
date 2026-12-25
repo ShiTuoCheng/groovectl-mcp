@@ -98,6 +98,16 @@ function createMockEnv(scopeOverride?: string[]) {
 
 const CONSENT_COOKIE = "__Host-oauth-consent-abc=hash";
 
+async function startConsentSession(env: Env): Promise<void> {
+  const response = await handleConsentRequest(
+    new Request(
+      "https://groovectl-mcp.example.com/authorize?client_id=client-123&response_type=code",
+    ),
+    env,
+  );
+  expect(response.status).toBe(200);
+}
+
 describe("OAuth 2.1 consent handler & security", () => {
   it("verifies passphrases in constant time across lengths and Unicode", async () => {
     expect(await verifyPassphraseConstantTime("secret-🔑", "secret-🔑")).toBe(
@@ -173,6 +183,7 @@ describe("OAuth 2.1 consent handler & security", () => {
 
   it("rejects wrong passphrase with 401 without burning consent handle or calling completeAuthorization", async () => {
     const { env, mocks } = createMockEnv();
+    await startConsentSession(env);
     const form = new FormData();
     form.set("handle", "consent-handle-abc");
     form.set("decision", "approve");
@@ -191,6 +202,28 @@ describe("OAuth 2.1 consent handler & security", () => {
     const html = await response.text();
     expect(html).toContain("Invalid passphrase");
     expect(html).toContain('value="consent-handle-abc"');
+    expect(mocks.approveConsent).not.toHaveBeenCalled();
+    expect(mocks.completeAuthorization).not.toHaveBeenCalled();
+  });
+
+  it("rejects fabricated handles even with a consent cookie and valid passphrase without writing to KV", async () => {
+    const { env, mocks, kvStore } = createMockEnv();
+    const form = new FormData();
+    form.set("handle", "fabricated-handle-not-from-get");
+    form.set("decision", "approve");
+    form.set("passphrase", env.MCP_AUTH_PASSPHRASE);
+
+    const response = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: { Cookie: CONSENT_COOKIE },
+        body: form,
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(400);
+    expect(kvStore.size).toBe(0);
     expect(mocks.approveConsent).not.toHaveBeenCalled();
     expect(mocks.completeAuthorization).not.toHaveBeenCalled();
   });
@@ -238,6 +271,7 @@ describe("OAuth 2.1 consent handler & security", () => {
 
   it("approves consent and completes authorization when passphrase matches", async () => {
     const { env, mocks } = createMockEnv();
+    await startConsentSession(env);
     const form = new FormData();
     form.set("handle", "consent-handle-abc");
     form.set("decision", "approve");
@@ -291,6 +325,7 @@ describe("OAuth 2.1 consent handler & security", () => {
 
   it("revokes the consent handle after 5 invalid passphrase attempts", async () => {
     const { env, mocks } = createMockEnv();
+    await startConsentSession(env);
 
     for (let attempt = 1; attempt <= 4; attempt += 1) {
       const form = new FormData();
@@ -328,8 +363,9 @@ describe("OAuth 2.1 consent handler & security", () => {
     expect(mocks.denyConsent).toHaveBeenCalledTimes(1);
   });
 
-  it("assigns default scopes when the OAuth client omits scope", async () => {
+  it("assigns default scopes when the OAuth client omits scope or sends only unsupported scopes", async () => {
     const { env, mocks } = createMockEnv([]);
+    await startConsentSession(env);
     const form = new FormData();
     form.set("handle", "consent-handle-abc");
     form.set("decision", "approve");
@@ -350,5 +386,51 @@ describe("OAuth 2.1 consent handler & security", () => {
         scope: ["discogs:read", "discogs:write"],
       }),
     );
+
+    // Unknown scopes like offline_access alongside discogs:read keep only supported Discogs scopes
+    const narrow = createMockEnv(["discogs:read", "offline_access"]);
+    await startConsentSession(narrow.env);
+    const narrowForm = new FormData();
+    narrowForm.set("handle", "consent-handle-abc");
+    narrowForm.set("decision", "approve");
+    narrowForm.set("passphrase", narrow.env.MCP_AUTH_PASSPHRASE);
+
+    const narrowResponse = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: { Cookie: CONSENT_COOKIE },
+        body: narrowForm,
+      }),
+      narrow.env,
+    );
+    expect(narrowResponse.status).toBe(302);
+    expect(narrow.mocks.completeAuthorization).toHaveBeenCalledWith(
+      expect.objectContaining({
+        scope: ["discogs:read"],
+      }),
+    );
+  });
+
+  it("rate-limits cross-session passphrase brute force with HTTP 429", async () => {
+    const { env, kvStore } = createMockEnv();
+    await startConsentSession(env);
+    kvStore.set("consent-global-fail", "15");
+
+    const form = new FormData();
+    form.set("handle", "consent-handle-abc");
+    form.set("decision", "approve");
+    form.set("passphrase", env.MCP_AUTH_PASSPHRASE);
+
+    const response = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: { Cookie: CONSENT_COOKIE },
+        body: form,
+      }),
+      env,
+    );
+
+    expect(response.status).toBe(429);
+    expect(response.headers.get("retry-after")).toBe("600");
   });
 });

@@ -520,4 +520,124 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
     expect(overflow.truncated).toBe(true);
     expect(overflow.hasMore).toBe(true);
   });
+
+  it("enforces read scopes, single-page limit slicing, and write input guards", async () => {
+    const mockFetch = vi.fn<typeof fetch>((input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      if (url.pathname === "/database/search") {
+        return Promise.resolve(
+          Response.json({
+            pagination: { page: 1, pages: 1, per_page: 25, items: 2, urls: {} },
+            results: [
+              {
+                id: 1,
+                type: "release",
+                title: "First",
+                resource_url: "https://api.discogs.com/releases/1",
+              },
+              {
+                id: 2,
+                type: "release",
+                title: "Second",
+                resource_url: "https://api.discogs.com/releases/2",
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected path: ${url.pathname}`));
+    });
+
+    // Token without discogs:read or discogs:write must be rejected even for read tools
+    const noScopeResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 50,
+        method: "tools/call",
+        params: {
+          name: "discogs_search",
+          arguments: { q: "Kind of Blue" },
+        },
+      },
+      mockFetch,
+      undefined,
+      [],
+    );
+    expect(parseToolPayload(noScopeResp.json).isError).toBe(true);
+    expect(
+      (parseToolPayload(noScopeResp.json).data["error"] as { code: string })
+        .code,
+    ).toBe("GROOVECTL_INSUFFICIENT_SCOPE");
+
+    // Single-page limit slices results and marks truncated/hasMore
+    const limitedResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: {
+          name: "discogs_search",
+          arguments: { q: "Kind of Blue", limit: 1 },
+        },
+      },
+      mockFetch,
+    );
+    const limited = parseToolPayload(limitedResp.json);
+    expect(limited.isError).toBe(false);
+    expect(limited.data["items"]).toHaveLength(1);
+    expect(limited.data["pagination"]).toMatchObject({
+      mode: "page",
+      returned: 1,
+      hasMore: true,
+      truncated: true,
+    });
+
+    // Empty search criteria rejected without calling Discogs
+    const emptySearch = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 52,
+        method: "tools/call",
+        params: { name: "discogs_search", arguments: {} },
+      },
+      mockFetch,
+    );
+    expect(parseToolPayload(emptySearch.json).isError).toBe(true);
+
+    // Empty listing update rejected before GET/POST
+    const emptyListingUpdate = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 53,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_listing_write",
+          arguments: { action: "update", listingId: 888 },
+        },
+      },
+      mockFetch,
+    );
+    expect(
+      (
+        parseToolPayload(emptyListingUpdate.json).data["error"] as {
+          code: string;
+        }
+      ).code,
+    ).toBe("GROOVECTL_NO_UPDATE_FIELDS");
+
+    // Blank order message rejected
+    const blankOrderMsg = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 54,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_orders_write",
+          arguments: { action: "message", orderId: "123-1", message: "   " },
+        },
+      },
+      mockFetch,
+    );
+    expect(parseToolPayload(blankOrderMsg.json).isError).toBe(true);
+  });
 });

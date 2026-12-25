@@ -21,6 +21,16 @@ function extractGrantedScopes(
   return Array.isArray(auth?.scope) ? auth.scope : undefined;
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return (
+    lower === "localhost" ||
+    lower === "127.0.0.1" ||
+    lower === "::1" ||
+    lower === "[::1]"
+  );
+}
+
 export function resolveCanonicalResourceUrl(
   request: Request,
   env: Pick<Env, "MCP_RESOURCE_URL">,
@@ -29,7 +39,8 @@ export function resolveCanonicalResourceUrl(
     typeof env.MCP_RESOURCE_URL === "string" &&
     env.MCP_RESOURCE_URL.trim().length > 0
   ) {
-    return env.MCP_RESOURCE_URL.trim();
+    const parsed = new URL(env.MCP_RESOURCE_URL.trim());
+    return parsed.href;
   }
   const url = new URL(request.url);
   return `${url.origin}/mcp`;
@@ -85,6 +96,19 @@ export default {
   ): Promise<Response> {
     try {
       const resourceUrl = resolveCanonicalResourceUrl(request, env);
+      const parsedResource = new URL(resourceUrl);
+      if (
+        parsedResource.protocol === "http:" &&
+        !isLoopbackHost(parsedResource.hostname)
+      ) {
+        return Response.json(
+          {
+            error: "https_required",
+            error_description: "HTTPS is required for non-loopback hosts.",
+          },
+          { status: 400, headers: { "Cache-Control": "no-store" } },
+        );
+      }
       const provider = getProviderForResource(resourceUrl);
       return await provider.fetch(request, env, ctx);
     } catch (error: unknown) {

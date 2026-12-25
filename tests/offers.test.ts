@@ -244,4 +244,51 @@ describe("WorkersMarketplaceOffersReader", () => {
     expect(result.pagination.hasMore).toBe(false);
     expect(result.pagination.truncated).toBe(false);
   });
+
+  it("treats empty or whitespace shipsFrom as unset and trims padded country names", async () => {
+    const html = renderSamplePage({
+      releaseId: 1930553,
+      start: 1,
+      end: 1,
+      total: 1,
+      rows: [
+        {
+          id: 3001,
+          price: "40.00",
+          currency: "GBP",
+          condition: "Near Mint (NM or M-)",
+          shipsFrom: "United Kingdom",
+          seller: "uk_wax",
+          rating: "100.0",
+          feedbackCount: 512,
+        },
+      ],
+    });
+    const mockFetch = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response(html, {
+          status: 200,
+          headers: { "content-type": "text/html; charset=utf-8" },
+        }),
+      ),
+    );
+    const reader = new WorkersMarketplaceOffersReader({ fetch: mockFetch });
+
+    const urlOf = (callIndex: number): URL => {
+      const input = mockFetch.mock.calls[callIndex]?.[0];
+      if (input instanceof URL) return input;
+      if (input instanceof Request) return new URL(input.url);
+      return new URL(input ?? "");
+    };
+
+    const blankRes = await reader.list(1930553, { shipsFrom: "   " });
+    expect(blankRes.items).toHaveLength(1);
+    expect(urlOf(0).searchParams.has("ships_from")).toBe(false);
+
+    const paddedRes = await reader.list(1930553, {
+      shipsFrom: "  United Kingdom  ",
+    });
+    expect(paddedRes.items).toHaveLength(1);
+    expect(urlOf(1).searchParams.get("ships_from")).toBe("United Kingdom");
+  });
 });

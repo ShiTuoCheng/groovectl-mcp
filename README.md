@@ -145,6 +145,6 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
 
 ## 安全与边界说明
 
-- **个人单用户隔离**：所有 `/mcp` 请求均需有效 OAuth 2.1 Bearer Token；授权页使用 `@cloudflare/workers-oauth-provider` 内置单次句柄 + `__Host-` 浏览器绑定 Cookie + 严格 CSP（`frame-ancestors 'none'`）+ `X-Frame-Options: DENY` + SHA-256 恒定时间口令校验。
+- **个人单用户隔离**：所有 `/mcp` 请求均需有效 OAuth 2.1 Bearer Token（按 `discogs:read` / `discogs:write` Scope 鉴权）；授权页使用 `@cloudflare/workers-oauth-provider` 内置单次句柄 + `__Host-` 浏览器绑定 Cookie + KV 活跃会话前置校验 + 单会话 5 次 / 跨会话 15 次防爆破限流（429）+ 严格 CSP（`frame-ancestors 'none'`）+ `X-Frame-Options: DENY` + SHA-256 恒定时间口令校验。
 - **密钥零泄露**：`DISCOGS_TOKEN` 与 `MCP_AUTH_PASSPHRASE` 仅存于 Cloudflare Worker Secrets，不入库、不返回客户端，并在错误格式化层自动脱敏（`[REDACTED]`）。
 - **明确边界**：不执行下单/结账/修改购物车、不自行换算汇率、不保存历史价格、不运行后台轮询盯盘；Marketplace 网页读取不带 Token/Cookie、不跟随重定向、遇到 403/Challenge 立即停止并回退官方 API。

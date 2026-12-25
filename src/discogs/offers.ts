@@ -98,6 +98,18 @@ export class WorkersMarketplaceOffersReader {
       });
     }
 
+    const { shipsFrom: rawShipsFrom, ...restOptions } = options;
+    const normalizedShipsFrom =
+      rawShipsFrom !== undefined && rawShipsFrom.trim().length > 0
+        ? rawShipsFrom.trim()
+        : undefined;
+    const normalizedOptions: WorkersOfferOptions = {
+      ...restOptions,
+      ...(normalizedShipsFrom === undefined
+        ? {}
+        : { shipsFrom: normalizedShipsFrom }),
+    };
+
     const perPage = options.perPage ?? DEFAULT_PER_PAGE;
     const startPage = options.page ?? 1;
     const limit =
@@ -126,8 +138,8 @@ export class WorkersMarketplaceOffersReader {
         "sort",
         sortQueryValues[options.sort ?? "price-asc"],
       );
-      if (options.shipsFrom !== undefined && options.shipsFrom.length > 0) {
-        url.searchParams.set("ships_from", options.shipsFrom);
+      if (normalizedShipsFrom !== undefined) {
+        url.searchParams.set("ships_from", normalizedShipsFrom);
       }
       url.searchParams.set("_pjax", "#pjax_container");
 
@@ -160,13 +172,13 @@ export class WorkersMarketplaceOffersReader {
           });
         }
         seen.add(item.id);
-        if (matches(item, options)) {
+        if (matches(item, normalizedOptions)) {
           items.push(item);
           if (limit !== undefined && items.length >= limit) {
             hitLimit = true;
             remainingMatchesInPage = parsed.items
               .slice(index + 1)
-              .some((candidate) => matches(candidate, options));
+              .some((candidate) => matches(candidate, normalizedOptions));
             break;
           }
         }

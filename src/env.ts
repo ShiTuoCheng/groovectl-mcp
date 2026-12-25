@@ -5,8 +5,7 @@ export interface AuthProps {
   label: string;
 }
 
-export interface Env {
-  OAUTH_KV: KVNamespace;
+export interface Env extends Cloudflare.Env {
   OAUTH_PROVIDER: OAuthHelpers;
   /** Personal Discogs User Token (set via `wrangler secret put DISCOGS_TOKEN`). */
   DISCOGS_TOKEN: string;

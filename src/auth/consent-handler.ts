@@ -23,10 +23,13 @@ function isCimdFetchError(error: unknown): error is CimdFetchError {
   );
 }
 
-const DEFAULT_GRANTED_SCOPES = ["discogs:read", "discogs:write"];
+const DEFAULT_GRANTED_SCOPES = ["discogs:read", "discogs:write"] as const;
+const SUPPORTED_SCOPES = new Set<string>(DEFAULT_GRANTED_SCOPES);
 const CONSENT_COOKIE_PREFIX = "__Host-oauth-consent-";
 const MAX_PASSPHRASE_ATTEMPTS = 5;
-const FAILURE_TTL_SECONDS = 600;
+const MAX_GLOBAL_PASSPHRASE_FAILURES = 15;
+const CONSENT_TTL_SECONDS = 600;
+const GLOBAL_FAILURE_KEY = "consent-global-fail";
 
 function hasConsentBindingCookie(request: Request): boolean {
   const cookieHeader = request.headers.get("Cookie");
@@ -374,6 +377,10 @@ async function handleAuthorizeGet(
       env.OAUTH_PROVIDER.describeConsent(authRequest),
       env.OAUTH_PROVIDER.beginConsent(authRequest),
     ]);
+    const attemptKey = `consent-attempts:${await sha256Hex(tx.handle)}`;
+    await env.OAUTH_KV.put(attemptKey, "0", {
+      expirationTtl: CONSENT_TTL_SECONDS,
+    });
     return htmlResponse(
       renderConsentPage(description, tx.handle),
       200,
@@ -454,11 +461,11 @@ async function handleAuthorizePost(
     );
   }
 
-  const failureKey = `consent-fail:${await sha256Hex(handle)}`;
+  const attemptKey = `consent-attempts:${await sha256Hex(handle)}`;
 
   try {
     if (decision === "deny") {
-      await env.OAUTH_KV.delete(failureKey).catch(() => undefined);
+      await env.OAUTH_KV.delete(attemptKey).catch(() => undefined);
       const denied = await env.OAUTH_PROVIDER.denyConsent(request, handle, {
         description: "The owner denied access.",
       });
@@ -472,6 +479,36 @@ async function handleAuthorizePost(
       return htmlResponse(
         renderErrorPage("Invalid Action", "Expected Approve or Deny."),
         400,
+      );
+    }
+
+    // Verify that this consent handle was actually minted by GET /authorize
+    // before checking the owner passphrase or writing to KV. This prevents
+    // unauthenticated KV write pollution and 401-vs-400 passphrase oracles.
+    const priorRaw = await env.OAUTH_KV.get(attemptKey);
+    if (priorRaw === null) {
+      return htmlResponse(
+        renderErrorPage(
+          "Expired or Missing Session",
+          "Missing or expired consent session. Please start authorization again from your MCP client.",
+        ),
+        400,
+      );
+    }
+
+    const globalRaw = await env.OAUTH_KV.get(GLOBAL_FAILURE_KEY);
+    const globalCount = Number.parseInt(globalRaw ?? "0", 10);
+    if (
+      Number.isFinite(globalCount) &&
+      globalCount >= MAX_GLOBAL_PASSPHRASE_FAILURES
+    ) {
+      return htmlResponse(
+        renderErrorPage(
+          "Too Many Failed Attempts",
+          "Authorization is temporarily locked due to repeated invalid passphrase attempts. Please wait 10 minutes before trying again.",
+        ),
+        429,
+        new Headers({ "Retry-After": String(CONSENT_TTL_SECONDS) }),
       );
     }
 
@@ -494,12 +531,17 @@ async function handleAuthorizePost(
       configuredPassphrase,
     );
     if (!valid) {
-      const priorRaw = await env.OAUTH_KV.get(failureKey);
-      const priorCount = Number.parseInt(priorRaw ?? "0", 10);
+      const priorCount = Number.parseInt(priorRaw, 10);
       const nextCount = (Number.isFinite(priorCount) ? priorCount : 0) + 1;
+      const nextGlobalCount =
+        (Number.isFinite(globalCount) ? globalCount : 0) + 1;
+
+      await env.OAUTH_KV.put(GLOBAL_FAILURE_KEY, String(nextGlobalCount), {
+        expirationTtl: CONSENT_TTL_SECONDS,
+      });
 
       if (nextCount >= MAX_PASSPHRASE_ATTEMPTS) {
-        await env.OAUTH_KV.delete(failureKey).catch(() => undefined);
+        await env.OAUTH_KV.delete(attemptKey).catch(() => undefined);
         const denied = await env.OAUTH_PROVIDER.denyConsent(request, handle, {
           description: "Too many invalid passphrase attempts.",
         });
@@ -509,8 +551,8 @@ async function handleAuthorizePost(
         return new Response(null, { status: 302, headers });
       }
 
-      await env.OAUTH_KV.put(failureKey, String(nextCount), {
-        expirationTtl: FAILURE_TTL_SECONDS,
+      await env.OAUTH_KV.put(attemptKey, String(nextCount), {
+        expirationTtl: CONSENT_TTL_SECONDS,
       });
       const remaining = MAX_PASSPHRASE_ATTEMPTS - nextCount;
       return htmlResponse(
@@ -522,16 +564,22 @@ async function handleAuthorizePost(
       );
     }
 
-    await env.OAUTH_KV.delete(failureKey).catch(() => undefined);
+    await Promise.all([
+      env.OAUTH_KV.delete(attemptKey).catch(() => undefined),
+      env.OAUTH_KV.delete(GLOBAL_FAILURE_KEY).catch(() => undefined),
+    ]);
     const approved = await env.OAUTH_PROVIDER.approveConsent(request, handle);
     const props: AuthProps = {
       authorized: true,
       label: "Discogs Owner",
     };
+    const requestedSupported = approved.request.scope.filter((scope) =>
+      SUPPORTED_SCOPES.has(scope),
+    );
     const grantedScope =
-      approved.request.scope.length > 0
-        ? approved.request.scope
-        : DEFAULT_GRANTED_SCOPES;
+      requestedSupported.length > 0
+        ? [...new Set(requestedSupported)]
+        : [...DEFAULT_GRANTED_SCOPES];
 
     const { redirectTo } = await env.OAUTH_PROVIDER.completeAuthorization({
       request: approved.request,

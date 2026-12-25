@@ -118,6 +118,60 @@ function assertNotConflictingPagination(
   }
 }
 
+function sliceSinglePage<T>(
+  items: readonly T[],
+  page: number,
+  perPage: number,
+  limit: number | undefined,
+  scannedOnPage?: number,
+): {
+  items: T[];
+  pagination: {
+    mode: "page";
+    page: number;
+    perPage: number;
+    returned: number;
+    scannedOnPage?: number;
+    hasMore: boolean;
+    truncated: boolean;
+  };
+} {
+  const effectiveRawCount = scannedOnPage ?? items.length;
+  const sliced =
+    limit !== undefined && items.length > limit
+      ? items.slice(0, limit)
+      : [...items];
+  const truncated = limit !== undefined && items.length > limit;
+  return {
+    items: sliced,
+    pagination: {
+      mode: "page",
+      page,
+      perPage,
+      returned: sliced.length,
+      ...(scannedOnPage === undefined ? {} : { scannedOnPage }),
+      hasMore: truncated || effectiveRawCount >= perPage,
+      truncated,
+    },
+  };
+}
+
+function optionalTrimmedString(
+  value: string | undefined,
+  fieldName: string,
+): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_MISSING_ARGUMENT",
+      message: `${fieldName} cannot be empty or whitespace.`,
+    });
+  }
+  return trimmed;
+}
+
 export function createDiscogsMcpServer(
   options: DiscogsMcpServerOptions,
 ): McpServer {
@@ -144,19 +198,31 @@ export function createDiscogsMcpServer(
     context?: { operation?: string; requireWrite?: boolean },
   ): Promise<CallToolResult> => {
     try {
-      if (
-        context?.requireWrite === true &&
-        options.grantedScopes !== undefined &&
-        !options.grantedScopes.includes("discogs:write")
-      ) {
-        throw new AppError({
-          kind: "forbidden",
-          code: "GROOVECTL_INSUFFICIENT_SCOPE",
-          message:
-            "This OAuth token does not include the 'discogs:write' scope.",
-          remediation:
-            "Re-authorize the MCP client with 'discogs:write' scope to run write operations.",
-        });
+      if (options.grantedScopes !== undefined) {
+        if (context?.requireWrite === true) {
+          if (!options.grantedScopes.includes("discogs:write")) {
+            throw new AppError({
+              kind: "forbidden",
+              code: "GROOVECTL_INSUFFICIENT_SCOPE",
+              message:
+                "This OAuth token does not include the 'discogs:write' scope.",
+              remediation:
+                "Re-authorize the MCP client with 'discogs:write' scope to run write operations.",
+            });
+          }
+        } else if (
+          !options.grantedScopes.includes("discogs:read") &&
+          !options.grantedScopes.includes("discogs:write")
+        ) {
+          throw new AppError({
+            kind: "forbidden",
+            code: "GROOVECTL_INSUFFICIENT_SCOPE",
+            message:
+              "This OAuth token does not include the 'discogs:read' scope.",
+            remediation:
+              "Re-authorize the MCP client with 'discogs:read' scope to read Discogs data.",
+          });
+        }
       }
       return jsonResult(await handler());
     } catch (error: unknown) {
@@ -239,6 +305,37 @@ export function createDiscogsMcpServer(
     async (args) =>
       runTool(async () => {
         assertNotConflictingPagination(args.all, args.page);
+        const searchCriteria = [
+          args.q,
+          args.title,
+          args.releaseTitle,
+          args.artist,
+          args.anv,
+          args.credit,
+          args.label,
+          args.catno,
+          args.barcode,
+          args.country,
+          args.year,
+          args.format,
+          args.genre,
+          args.style,
+          args.track,
+          args.submitter,
+          args.contributor,
+        ];
+        if (
+          !searchCriteria.some(
+            (value) => value !== undefined && value.trim().length > 0,
+          )
+        ) {
+          throw new AppError({
+            kind: "usage",
+            code: "GROOVECTL_MISSING_ARGUMENT",
+            message:
+              "Provide q or at least one search filter (such as artist, releaseTitle, catno, barcode, label, country, year, or format).",
+          });
+        }
         const perPage = args.perPage ?? 25;
         const params = {
           ...(args.q === undefined ? {} : { q: args.q }),
@@ -291,17 +388,7 @@ export function createDiscogsMcpServer(
 
         const page = args.page ?? 1;
         const items = await runtime.database.search({ ...params, page });
-        return {
-          items,
-          pagination: {
-            mode: "page",
-            page,
-            perPage,
-            returned: items.length,
-            hasMore: items.length >= perPage,
-            truncated: false,
-          },
-        };
+        return sliceSinglePage(items, page, perPage, args.limit);
       }),
   );
 
@@ -430,6 +517,14 @@ export function createDiscogsMcpServer(
         assertNotConflictingPagination(args.all, args.page);
         const includeMaster = args.includeMaster ?? true;
         const includeVersions = args.includeVersions ?? true;
+        if (!includeMaster && !includeVersions) {
+          throw new AppError({
+            kind: "usage",
+            code: "GROOVECTL_MISSING_ARGUMENT",
+            message:
+              "At least one of includeMaster or includeVersions must be true.",
+          });
+        }
         const master = includeMaster
           ? await runtime.database.getMaster(args.masterId)
           : undefined;
@@ -480,17 +575,11 @@ export function createDiscogsMcpServer(
           args.masterId,
           { ...versionParams, page },
         );
+        const paged = sliceSinglePage(versions, page, perPage, args.limit);
         return {
           ...(master === undefined ? {} : { master }),
-          versions,
-          pagination: {
-            mode: "page",
-            page,
-            perPage,
-            returned: versions.length,
-            hasMore: versions.length >= perPage,
-            truncated: false,
-          },
+          versions: paged.items,
+          pagination: paged.pagination,
         };
       }),
   );
@@ -536,6 +625,14 @@ export function createDiscogsMcpServer(
         assertNotConflictingPagination(args.all, args.page);
         const includeDetails = args.includeDetails ?? true;
         const includeReleases = args.includeReleases ?? false;
+        if (!includeDetails && !includeReleases) {
+          throw new AppError({
+            kind: "usage",
+            code: "GROOVECTL_MISSING_ARGUMENT",
+            message:
+              "At least one of includeDetails or includeReleases must be true.",
+          });
+        }
         const perPage = args.perPage ?? 50;
 
         if (args.entity === "artist") {
@@ -577,17 +674,11 @@ export function createDiscogsMcpServer(
             ...releaseParams,
             page,
           });
+          const paged = sliceSinglePage(releases, page, perPage, args.limit);
           return {
             ...(artist === undefined ? {} : { artist }),
-            releases,
-            pagination: {
-              mode: "page",
-              page,
-              perPage,
-              returned: releases.length,
-              hasMore: releases.length >= perPage,
-              truncated: false,
-            },
+            releases: paged.items,
+            pagination: paged.pagination,
           };
         }
 
@@ -624,17 +715,11 @@ export function createDiscogsMcpServer(
           page,
           per_page: perPage,
         });
+        const paged = sliceSinglePage(releases, page, perPage, args.limit);
         return {
           ...(label === undefined ? {} : { label }),
-          releases,
-          pagination: {
-            mode: "page",
-            page,
-            perPage,
-            returned: releases.length,
-            hasMore: releases.length >= perPage,
-            truncated: false,
-          },
+          releases: paged.items,
+          pagination: paged.pagination,
         };
       }),
   );
@@ -800,19 +885,18 @@ export function createDiscogsMcpServer(
             });
             const items =
               predicate === undefined ? rawItems : rawItems.filter(predicate);
+            const paged = sliceSinglePage(
+              items,
+              page,
+              perPage,
+              args.limit,
+              rawItems.length,
+            );
             return {
               username,
               folderId,
-              items,
-              pagination: {
-                mode: "page",
-                page,
-                perPage,
-                returned: items.length,
-                scannedOnPage: rawItems.length,
-                hasMore: rawItems.length >= perPage,
-                truncated: false,
-              },
+              items: paged.items,
+              pagination: paged.pagination,
             };
           }
         }
@@ -885,18 +969,17 @@ export function createDiscogsMcpServer(
         });
         const items =
           predicate === undefined ? rawItems : rawItems.filter(predicate);
+        const paged = sliceSinglePage(
+          items,
+          page,
+          perPage,
+          args.limit,
+          rawItems.length,
+        );
         return {
           username,
-          items,
-          pagination: {
-            mode: "page",
-            page,
-            perPage,
-            returned: items.length,
-            scannedOnPage: rawItems.length,
-            hasMore: rawItems.length >= perPage,
-            truncated: false,
-          },
+          items: paged.items,
+          pagination: paged.pagination,
         };
       }),
   );
@@ -966,17 +1049,11 @@ export function createDiscogsMcpServer(
               page,
               per_page: perPage,
             });
+            const paged = sliceSinglePage(lists, page, perPage, args.limit);
             return {
               username,
-              lists,
-              pagination: {
-                mode: "page",
-                page,
-                perPage,
-                returned: lists.length,
-                hasMore: lists.length >= perPage,
-                truncated: false,
-              },
+              lists: paged.items,
+              pagination: paged.pagination,
             };
           }
           case "list_get": {
@@ -1248,17 +1325,11 @@ export function createDiscogsMcpServer(
               ...invParams,
               page,
             });
+            const paged = sliceSinglePage(items, page, perPage, args.limit);
             return {
               username,
-              items,
-              pagination: {
-                mode: "page",
-                page,
-                perPage,
-                returned: items.length,
-                hasMore: items.length >= perPage,
-                truncated: false,
-              },
+              items: paged.items,
+              pagination: paged.pagination,
             };
           }
         }
@@ -1355,16 +1426,10 @@ export function createDiscogsMcpServer(
               ...orderParams,
               page,
             });
+            const paged = sliceSinglePage(orders, page, perPage, args.limit);
             return {
-              orders,
-              pagination: {
-                mode: "page",
-                page,
-                perPage,
-                returned: orders.length,
-                hasMore: orders.length >= perPage,
-                truncated: false,
-              },
+              orders: paged.items,
+              pagination: paged.pagination,
             };
           }
           case "get": {
@@ -1403,17 +1468,11 @@ export function createDiscogsMcpServer(
               orderId,
               { page, per_page: perPage },
             );
+            const paged = sliceSinglePage(messages, page, perPage, args.limit);
             return {
               orderId,
-              messages,
-              pagination: {
-                mode: "page",
-                page,
-                perPage,
-                returned: messages.length,
-                hasMore: messages.length >= perPage,
-                truncated: false,
-              },
+              messages: paged.items,
+              pagination: paged.pagination,
             };
           }
         }
@@ -2098,34 +2157,43 @@ export function createDiscogsMcpServer(
             }
             case "update": {
               const listingId = requirePositiveInt(args.listingId, "listingId");
+              const patch = {
+                ...(normalizedCondition === undefined
+                  ? {}
+                  : { condition: normalizedCondition }),
+                ...(normalizedSleeve === undefined
+                  ? {}
+                  : { sleeveCondition: normalizedSleeve }),
+                ...(args.price === undefined ? {} : { price: args.price }),
+                ...(args.status === undefined ? {} : { status: args.status }),
+                ...(args.comments === undefined
+                  ? {}
+                  : { comments: args.comments }),
+                ...(args.allowOffers === undefined
+                  ? {}
+                  : { allowOffers: args.allowOffers }),
+                ...(args.externalId === undefined
+                  ? {}
+                  : { externalId: args.externalId }),
+                ...(args.location === undefined
+                  ? {}
+                  : { location: args.location }),
+                ...(args.weight === undefined ? {} : { weight: args.weight }),
+                ...(args.formatQuantity === undefined
+                  ? {}
+                  : { formatQuantity: args.formatQuantity }),
+              };
+              if (Object.keys(patch).length === 0) {
+                throw new AppError({
+                  kind: "usage",
+                  code: "GROOVECTL_NO_UPDATE_FIELDS",
+                  message:
+                    "Provide at least one listing field to update (e.g. price, status, condition, sleeveCondition, comments, allowOffers, location, weight, formatQuantity, externalId).",
+                });
+              }
               const payload = await runtime.marketplace.prepareListingUpdate(
                 listingId,
-                {
-                  ...(normalizedCondition === undefined
-                    ? {}
-                    : { condition: normalizedCondition }),
-                  ...(normalizedSleeve === undefined
-                    ? {}
-                    : { sleeveCondition: normalizedSleeve }),
-                  ...(args.price === undefined ? {} : { price: args.price }),
-                  ...(args.status === undefined ? {} : { status: args.status }),
-                  ...(args.comments === undefined
-                    ? {}
-                    : { comments: args.comments }),
-                  ...(args.allowOffers === undefined
-                    ? {}
-                    : { allowOffers: args.allowOffers }),
-                  ...(args.externalId === undefined
-                    ? {}
-                    : { externalId: args.externalId }),
-                  ...(args.location === undefined
-                    ? {}
-                    : { location: args.location }),
-                  ...(args.weight === undefined ? {} : { weight: args.weight }),
-                  ...(args.formatQuantity === undefined
-                    ? {}
-                    : { formatQuantity: args.formatQuantity }),
-                },
+                patch,
               );
               if (dryRun) {
                 return {
@@ -2215,10 +2283,12 @@ export function createDiscogsMcpServer(
       runTool(
         async () => {
           const orderId = requireNonEmptyString(args.orderId, "orderId");
+          const status = optionalTrimmedString(args.status, "status");
+          const message = optionalTrimmedString(args.message, "message");
           const dryRun = args.dryRun ?? false;
 
           if (args.action === "update") {
-            if (args.status === undefined && args.shipping === undefined) {
+            if (status === undefined && args.shipping === undefined) {
               throw new AppError({
                 kind: "usage",
                 code: "GROOVECTL_NO_UPDATE_FIELDS",
@@ -2226,7 +2296,7 @@ export function createDiscogsMcpServer(
               });
             }
             const payload = {
-              ...(args.status === undefined ? {} : { status: args.status }),
+              ...(status === undefined ? {} : { status }),
               ...(args.shipping === undefined
                 ? {}
                 : { shipping: args.shipping }),
@@ -2246,7 +2316,7 @@ export function createDiscogsMcpServer(
             return { action: "marketplace.order.update", order, dryRun: false };
           }
 
-          if (args.message === undefined && args.status === undefined) {
+          if (message === undefined && status === undefined) {
             throw new AppError({
               kind: "usage",
               code: "GROOVECTL_NO_UPDATE_FIELDS",
@@ -2254,8 +2324,8 @@ export function createDiscogsMcpServer(
             });
           }
           const payload = {
-            ...(args.message === undefined ? {} : { message: args.message }),
-            ...(args.status === undefined ? {} : { status: args.status }),
+            ...(message === undefined ? {} : { message }),
+            ...(status === undefined ? {} : { status }),
           };
           if (dryRun) {
             return {

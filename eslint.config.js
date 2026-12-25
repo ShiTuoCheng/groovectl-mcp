@@ -8,6 +8,7 @@ export default tseslint.config(
       ".wrangler-dist/**",
       "coverage/**",
       "node_modules/**",
+      "worker-configuration.d.ts",
     ],
   },
   js.configs.recommended,
