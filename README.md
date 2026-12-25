@@ -59,6 +59,11 @@ pnpm dev     # 启动本地 http://localhost:8787
 
 ## 部署到 Cloudflare Workers（免费额度即可）
 
+> 前置条件：
+>
+> 1. 首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。
+> 2. 当前 `package.json` 通过 `file:../crateflow` 链接本地 `groovectl/core`，适合本机直接 `pnpm deploy`；若后续要接 Cloudflare Workers Builds（Git 自动构建），需先将含 `./core` 导出的 `groovectl` 发布到 npm 并改为正式版本号。
+
 ### 第一步：登录 Cloudflare 并创建 `OAUTH_KV`
 
 ```bash
@@ -68,7 +73,15 @@ pnpm exec wrangler kv namespace create OAUTH_KV
 
 将返回的 KV namespace `id` 填入 [`wrangler.jsonc`](wrangler.jsonc) 中的 `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"`。
 
-### 第二步：配置 Worker Secrets
+### 第二步：首次部署 Worker
+
+```bash
+pnpm deploy
+```
+
+> 安全说明：在配置 `MCP_AUTH_PASSPHRASE` 之前，`/authorize` 会返回 `503 Server Not Configured`，不会放行任何 OAuth 授权。首次部署用于先在 Cloudflare 创建 Worker 实例，随后即可写入 Secrets。
+
+### 第三步：配置 Worker Secrets
 
 ```bash
 pnpm exec wrangler secret put DISCOGS_TOKEN
@@ -77,13 +90,7 @@ pnpm exec wrangler secret put MCP_AUTH_PASSPHRASE
 
 - `DISCOGS_TOKEN`：你的 Discogs Personal Access Token（可在 Discogs → Settings → Developers 生成）。
 - `MCP_AUTH_PASSPHRASE`：你在浏览器 OAuth 授权确认页输入的个人口令（建议 16 位以上随机字符串）。
-- 可选：如果你绑定了自定义域名，建议在 `wrangler.jsonc` 的 `vars` 中固定 `MCP_RESOURCE_URL`（如 `"https://mcp.yourdomain.com/mcp"`）。
-
-### 第三步：部署
-
-```bash
-pnpm deploy
-```
+- 可选：如果你绑定了自定义域名，建议在 `wrangler.jsonc` 的 `vars` 中固定 `MCP_RESOURCE_URL`（如 `"https://mcp.yourdomain.com/mcp"`）后再次 `pnpm deploy`。
 
 部署成功后会获得类似 `https://groovectl-mcp.<你的子域名>.workers.dev` 的地址，你的远程 MCP 入口即为：
 
