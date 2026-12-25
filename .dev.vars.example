@@ -7,3 +7,15 @@ MCP_AUTH_PASSPHRASE=choose_a_strong_personal_passphrase_at_least_16_chars
 
 # Optional: pin canonical MCP resource URL in production (recommended if using a custom domain)
 # MCP_RESOURCE_URL=https://groovectl-mcp.your-subdomain.workers.dev/mcp
+
+# Optional: route outbound Discogs API traffic through a dedicated clean-IP relay
+# (e.g. `node relay/discogs-relay.mjs` exposed via Cloudflare Tunnel) to avoid shared Workers IP 429s.
+# Must be `https:` (or loopback `http:` for local testing). Defaults to `https://api.discogs.com`.
+# DISCOGS_API_BASE_URL=https://discogs-relay.your-domain.example
+
+# Optional: shared secret (>= 16 chars) sent as `X-Groovectl-Proxy-Secret` ONLY when
+# `DISCOGS_API_BASE_URL` points to a non-default custom relay (never sent to `api.discogs.com`).
+# DISCOGS_PROXY_SECRET=choose_a_strong_relay_secret_at_least_16_chars
+
+# Optional: explicit Discogs username override to skip `/oauth/identity` lookups
+# DISCOGS_USERNAME=your_discogs_username

@@ -78,12 +78,36 @@ pnpm exec wrangler secret put MCP_AUTH_PASSPHRASE
 - `DISCOGS_TOKEN`：你的 Discogs Personal Access Token（可在 Discogs → Settings → Developers 生成）。
 - `MCP_AUTH_PASSPHRASE`：你在浏览器 OAuth 授权确认页输入的个人口令（建议 16 位以上随机字符串）。
 - 可选：如果你绑定了自定义域名，建议在 `wrangler.jsonc` 的 `vars` 中固定 `MCP_RESOURCE_URL`（如 `"https://mcp.yourdomain.com/mcp"`）后再次 `pnpm deploy`。
+- 可选：`DISCOGS_USERNAME` 可显式指定个人 Discogs 用户名以跳过 `/oauth/identity` 查询（未设置时 Worker 会自动在 `OAUTH_KV` 中缓存解析结果 24 小时）。
 
 部署成功后会获得类似 `https://groovectl-mcp.<你的子域名>.workers.dev` 的地址，你的远程 MCP 入口即为：
 
 ```text
 https://groovectl-mcp.<你的子域名>.workers.dev/mcp
 ```
+
+---
+
+## 可选：自建干净 IP 出口中继（绕过 Cloudflare 共享 IP 的 Discogs 429）
+
+部分 Cloudflare Workers 共享出口 IP 在访问 `api.discogs.com` 时可能因同节点邻居流量触发上游 HTTP 429。如需将 Worker 发往 Discogs API 的请求改由自有干净 IP（如家宽主机或独享 VPS）转发，可直接运行仓库内置的零依赖 Node.js（>= 24）中继 [`relay/discogs-relay.mjs`](relay/discogs-relay.mjs)：
+
+1. 在本地主机或 VPS 启动中继（默认仅监听 `127.0.0.1:8788`，启动强制校验 `DISCOGS_PROXY_SECRET` 长度 >= 16）：
+   ```bash
+   DISCOGS_PROXY_SECRET="your_strong_secret_at_least_16_chars" \
+     node relay/discogs-relay.mjs
+   ```
+   本地健康检查：`curl http://127.0.0.1:8788/healthz` 返回 `{"status":"ok","service":"groovectl-discogs-relay"}`。
+2. 通过 Cloudflare Tunnel（`cloudflared`）或 HTTPS 反向代理将 `127.0.0.1:8788` 暴露为仅个人使用的 HTTPS 地址（例如 `https://discogs-relay.your-domain.example`）。
+3. 在 Cloudflare Worker 侧配置中继地址与共享密钥：
+   ```bash
+   pnpm exec wrangler secret put DISCOGS_PROXY_SECRET
+   ```
+   并在本地未入库的 `wrangler.local.jsonc`（或 Worker 环境变量）中设置：
+   - `DISCOGS_API_BASE_URL`（必须为 `https:`，本地调试允许 loopback `http:`；默认仍为 `https://api.discogs.com`）
+   - `DISCOGS_USERNAME`（可选，进一步减少 `/oauth/identity` 调用）
+
+> 安全保护：Worker 仅在 `DISCOGS_API_BASE_URL` 指向非默认自定义中继时才附加 `X-Groovectl-Proxy-Secret` 请求头（绝不发送给 `api.discogs.com` 或 Marketplace 网页读取），且所有错误日志与工具返回均会自动脱敏该密钥。中继仅允许转发至 `https://api.discogs.com`，强制恒定时间密钥校验、禁止协议相对路径与反斜杠（防 SSRF）、限制请求体 <= 1 MiB 且剥离 Cookie / `cf-*` / `x-forwarded-*` 等代理头。
 
 ---
 

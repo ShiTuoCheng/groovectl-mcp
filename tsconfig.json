@@ -17,6 +17,7 @@
   },
   "include": [
     "worker-configuration.d.ts",
+    "relay/**/*.d.mts",
     "src/**/*.ts",
     "tests/**/*.ts",
     "vitest.config.ts"

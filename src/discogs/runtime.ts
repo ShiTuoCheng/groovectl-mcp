@@ -16,14 +16,179 @@ import { WorkersMarketplaceOffersReader } from "./offers.js";
 
 export const DEFAULT_USER_AGENT =
   "GroovectlMCP/0.1.0 (+https://github.com/ShiTuoCheng/groovectl)";
+export const DEFAULT_DISCOGS_API_BASE_URL = "https://api.discogs.com";
+export const DISCOGS_PROXY_SECRET_HEADER = "X-Groovectl-Proxy-Secret";
 
+const DEFAULT_DISCOGS_API_ORIGIN = new URL(
+  DEFAULT_DISCOGS_API_BASE_URL,
+).origin.toLowerCase();
 const WORKERS_DEFAULT_TIMEOUT_MS = 12_000;
 const WORKERS_DEFAULT_MAX_RETRIES = 1;
 const WORKERS_DEFAULT_MAX_RATE_LIMIT_WAIT_MS = 5_000;
+const USERNAME_CACHE_KEY_PREFIX = "discogs-username:";
+const USERNAME_CACHE_TTL_SECONDS = 86_400;
+
+export interface ResolvedDiscogsBaseUrl {
+  baseUrl: string;
+  isCustom: boolean;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (lower === "localhost" || lower === "::1" || lower === "[::1]") {
+    return true;
+  }
+  const match = /^127\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/u.exec(lower);
+  return (
+    match !== null && match.slice(1).every((octet) => Number(octet) <= 255)
+  );
+}
+
+/**
+ * Validates and normalizes `DISCOGS_API_BASE_URL`.
+ * Accepts `https:` URLs or loopback `http:` URLs, strips trailing slashes,
+ * and rejects non-HTTPS remote URLs, userinfo, query strings, and fragments.
+ */
+export function resolveDiscogsApiBaseUrl(
+  rawBaseUrl?: string,
+): ResolvedDiscogsBaseUrl {
+  if (rawBaseUrl === undefined || rawBaseUrl.trim().length === 0) {
+    return { baseUrl: DEFAULT_DISCOGS_API_BASE_URL, isCustom: false };
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(rawBaseUrl.trim());
+  } catch {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_INVALID_BASE_URL",
+      message: "DISCOGS_API_BASE_URL must be a valid absolute URL.",
+    });
+  }
+
+  const allowedScheme =
+    parsed.protocol === "https:" ||
+    (parsed.protocol === "http:" && isLoopbackHostname(parsed.hostname));
+  if (!allowedScheme) {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_INVALID_BASE_URL",
+      message:
+        "DISCOGS_API_BASE_URL must use https: (or http: on a loopback host).",
+    });
+  }
+
+  if (parsed.username !== "" || parsed.password !== "") {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_INVALID_BASE_URL",
+      message: "DISCOGS_API_BASE_URL must not contain credentials.",
+    });
+  }
+
+  if (parsed.search !== "" || parsed.hash !== "") {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_INVALID_BASE_URL",
+      message:
+        "DISCOGS_API_BASE_URL must not contain a query string or fragment.",
+    });
+  }
+
+  const normalized = parsed.href.replace(/\/+$/u, "");
+  const isCustom = parsed.origin.toLowerCase() !== DEFAULT_DISCOGS_API_ORIGIN;
+  return { baseUrl: normalized, isCustom };
+}
+
+async function sha256Hex(value: string): Promise<string> {
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(value),
+  );
+  return Array.from(new Uint8Array(digest), (byte) =>
+    byte.toString(16).padStart(2, "0"),
+  ).join("");
+}
+
+function createDiscogsApiFetch(options: {
+  baseFetch: FetchLike;
+  customBaseUrl: string | undefined;
+  proxySecret: string | undefined;
+}): FetchLike {
+  const { baseFetch, customBaseUrl, proxySecret } = options;
+  const isCustomBaseUrl = customBaseUrl !== undefined;
+
+  return async (input, init) => {
+    const targetUrl =
+      input instanceof URL
+        ? input
+        : new URL(input instanceof Request ? input.url : String(input));
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    const shouldRewriteToRelay =
+      isCustomBaseUrl &&
+      targetUrl.origin.toLowerCase() === DEFAULT_DISCOGS_API_ORIGIN;
+
+    let effectiveInput = input;
+    let effectiveInit = init;
+    if (shouldRewriteToRelay) {
+      const rewrittenUrl = new URL(
+        `${customBaseUrl}${targetUrl.pathname}${targetUrl.search}`,
+      );
+      if (input instanceof Request) {
+        effectiveInput = new Request(rewrittenUrl, input);
+      } else if (input instanceof URL) {
+        effectiveInput = rewrittenUrl;
+      } else {
+        effectiveInput = rewrittenUrl.href;
+      }
+
+      if (proxySecret !== undefined) {
+        const headers = new Headers(
+          init?.headers ??
+            (input instanceof Request ? input.headers : undefined),
+        );
+        headers.set(DISCOGS_PROXY_SECRET_HEADER, proxySecret);
+        effectiveInit = { ...init, headers };
+      }
+    }
+
+    const startedAt = Date.now();
+    const response = await baseFetch(effectiveInput, effectiveInit);
+    if (!response.ok) {
+      console.warn(
+        JSON.stringify({
+          event: "discogs_upstream_error",
+          method,
+          path: targetUrl.pathname,
+          status: response.status,
+          durationMs: Date.now() - startedAt,
+          ratelimit: response.headers.get("x-discogs-ratelimit"),
+          ratelimitUsed: response.headers.get("x-discogs-ratelimit-used"),
+          ratelimitRemaining: response.headers.get(
+            "x-discogs-ratelimit-remaining",
+          ),
+          retryAfter: response.headers.get("retry-after"),
+          cfMitigated: response.headers.get("cf-mitigated"),
+          cfRay: response.headers.get("cf-ray"),
+          server: response.headers.get("server"),
+          contentType: response.headers.get("content-type"),
+          viaProxy: shouldRewriteToRelay,
+        }),
+      );
+    }
+    return response;
+  };
+}
 
 export interface DiscogsRuntimeOptions {
   token?: string;
   baseUrl?: string;
+  proxySecret?: string;
+  username?: string;
+  kv?: Pick<KVNamespace, "get" | "put">;
   fetch?: FetchLike;
   marketplaceFetch?: FetchLike;
   timeoutMs?: number;
@@ -51,10 +216,28 @@ export function createDiscogsRuntime(
     options.token !== undefined && options.token.trim().length > 0
       ? options.token.trim()
       : undefined;
+  const proxySecret =
+    options.proxySecret !== undefined && options.proxySecret.trim().length > 0
+      ? options.proxySecret.trim()
+      : undefined;
+  const configuredUsername =
+    options.username !== undefined && options.username.trim().length > 0
+      ? options.username.trim()
+      : undefined;
 
+  const { baseUrl, isCustom } = resolveDiscogsApiBaseUrl(options.baseUrl);
+  const apiFetch = createDiscogsApiFetch({
+    baseFetch: options.fetch ?? fetch,
+    customBaseUrl: isCustom ? baseUrl : undefined,
+    proxySecret,
+  });
+
+  // Always keep DiscogsClient pinned to https://api.discogs.com so its
+  // pagination.urls.next origin guard continues to validate real Discogs next
+  // links while apiFetch rewrites validated Discogs requests to the relay.
   const client = new DiscogsClient({
-    ...(options.baseUrl === undefined ? {} : { baseUrl: options.baseUrl }),
-    ...(options.fetch === undefined ? {} : { fetch: options.fetch }),
+    baseUrl: DEFAULT_DISCOGS_API_BASE_URL,
+    fetch: apiFetch,
     timeoutMs: options.timeoutMs ?? WORKERS_DEFAULT_TIMEOUT_MS,
     request: {
       maxRetries: options.maxRetries ?? WORKERS_DEFAULT_MAX_RETRIES,
@@ -92,6 +275,9 @@ export function createDiscogsRuntime(
       ) {
         return explicitUsername.trim();
       }
+      if (configuredUsername !== undefined) {
+        return configuredUsername;
+      }
       if (token === undefined) {
         throw new AppError({
           kind: "auth_required",
@@ -102,10 +288,35 @@ export function createDiscogsRuntime(
             "Configure the DISCOGS_TOKEN Cloudflare Worker secret via `wrangler secret put DISCOGS_TOKEN`, or pass an explicit public username for read-only operations.",
         });
       }
-      if (cachedUsername === undefined) {
-        const identity = await client.getIdentity();
-        cachedUsername = identity.username;
+      if (cachedUsername !== undefined) {
+        return cachedUsername;
       }
+
+      let cacheKey: string | undefined;
+      if (options.kv !== undefined) {
+        try {
+          cacheKey = `${USERNAME_CACHE_KEY_PREFIX}${await sha256Hex(token)}`;
+          const kvValue = await options.kv.get(cacheKey);
+          if (typeof kvValue === "string" && kvValue.trim().length > 0) {
+            cachedUsername = kvValue.trim();
+            return cachedUsername;
+          }
+        } catch {
+          // Fail-open when KV read is unavailable.
+        }
+      }
+
+      const identity = await client.getIdentity();
+      cachedUsername = identity.username;
+
+      if (options.kv !== undefined && cacheKey !== undefined) {
+        await options.kv
+          .put(cacheKey, cachedUsername, {
+            expirationTtl: USERNAME_CACHE_TTL_SECONDS,
+          })
+          .catch(() => undefined);
+      }
+
       return cachedUsername;
     },
   };

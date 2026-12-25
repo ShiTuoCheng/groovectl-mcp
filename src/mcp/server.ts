@@ -191,6 +191,7 @@ export function createDiscogsMcpServer(
   const runtime: DiscogsRuntime = createDiscogsRuntime(options);
   const secrets: readonly (string | undefined)[] = [
     options.token,
+    options.proxySecret,
     ...(options.extraSecretsToRedact ?? []),
   ];
 

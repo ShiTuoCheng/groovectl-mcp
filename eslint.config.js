@@ -29,4 +29,22 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    files: ["relay/**/*.mjs"],
+    ...tseslint.configs.disableTypeChecked,
+    languageOptions: {
+      parserOptions: {
+        projectService: false,
+      },
+      globals: {
+        AbortSignal: "readonly",
+        Buffer: "readonly",
+        Headers: "readonly",
+        URL: "readonly",
+        console: "readonly",
+        fetch: "readonly",
+        process: "readonly",
+      },
+    },
+  },
 );

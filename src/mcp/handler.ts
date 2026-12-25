@@ -79,7 +79,14 @@ function normalizePostAcceptRequest(request: Request): Request {
  */
 export async function handleMcpRequest(
   request: Request,
-  env: Pick<Env, "DISCOGS_TOKEN" | "MCP_AUTH_PASSPHRASE">,
+  env: Pick<
+    Env,
+    | "DISCOGS_TOKEN"
+    | "MCP_AUTH_PASSPHRASE"
+    | "DISCOGS_API_BASE_URL"
+    | "DISCOGS_PROXY_SECRET"
+    | "DISCOGS_USERNAME"
+  > & { OAUTH_KV?: Pick<KVNamespace, "get" | "put"> },
   overrides: Partial<DiscogsMcpServerOptions> = {},
 ): Promise<Response> {
   if (request.method === "GET") {
@@ -105,7 +112,17 @@ export async function handleMcpRequest(
 
   const server = createDiscogsMcpServer({
     token: env.DISCOGS_TOKEN,
-    extraSecretsToRedact: [env.MCP_AUTH_PASSPHRASE],
+    ...(env.DISCOGS_API_BASE_URL === undefined
+      ? {}
+      : { baseUrl: env.DISCOGS_API_BASE_URL }),
+    ...(env.DISCOGS_PROXY_SECRET === undefined
+      ? {}
+      : { proxySecret: env.DISCOGS_PROXY_SECRET }),
+    ...(env.DISCOGS_USERNAME === undefined
+      ? {}
+      : { username: env.DISCOGS_USERNAME }),
+    ...(env.OAUTH_KV === undefined ? {} : { kv: env.OAUTH_KV }),
+    extraSecretsToRedact: [env.MCP_AUTH_PASSPHRASE, env.DISCOGS_PROXY_SECRET],
     ...overrides,
   });
 

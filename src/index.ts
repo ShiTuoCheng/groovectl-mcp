@@ -115,7 +115,7 @@ export default {
     } catch (error: unknown) {
       const message = redactSecrets(
         error instanceof Error ? error.message : "Unexpected Worker error",
-        [env.DISCOGS_TOKEN, env.MCP_AUTH_PASSPHRASE],
+        [env.DISCOGS_TOKEN, env.MCP_AUTH_PASSPHRASE, env.DISCOGS_PROXY_SECRET],
       );
       console.error(
         JSON.stringify({
