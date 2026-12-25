@@ -166,9 +166,10 @@ describe("OAuth 2.1 consent handler & security", () => {
     expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("cache-control")).toBe("no-store");
     expect(response.headers.get("referrer-policy")).toBe("same-origin");
-    expect(response.headers.get("content-security-policy")).toContain(
-      "frame-ancestors 'none'",
-    );
+    const csp = response.headers.get("content-security-policy") ?? "";
+    expect(csp).toContain("frame-ancestors 'none'");
+    expect(csp).toContain("base-uri 'none'");
+    expect(csp).not.toContain("form-action");
     expect(response.headers.get("set-cookie")).toContain(
       "__Host-oauth-consent",
     );
@@ -180,6 +181,11 @@ describe("OAuth 2.1 consent handler & security", () => {
     );
     expect(html).toContain("local loopback address");
     expect(html).toContain('value="consent-handle-abc"');
+    expect(html.indexOf('value="approve"')).toBeGreaterThan(-1);
+    expect(html.indexOf('value="deny"')).toBeGreaterThan(-1);
+    expect(html.indexOf('value="approve"')).toBeLessThan(
+      html.indexOf('value="deny"'),
+    );
   });
 
   it("rejects wrong passphrase with 401 without burning consent handle or calling completeAuthorization", async () => {
@@ -200,9 +206,16 @@ describe("OAuth 2.1 consent handler & security", () => {
     );
 
     expect(response.status).toBe(401);
+    const retryCsp = response.headers.get("content-security-policy") ?? "";
+    expect(retryCsp).toContain("base-uri 'none'");
+    expect(retryCsp).not.toContain("form-action");
     const html = await response.text();
     expect(html).toContain("Invalid passphrase");
     expect(html).toContain('value="consent-handle-abc"');
+    expect(html.indexOf('value="approve"')).toBeGreaterThan(-1);
+    expect(html.indexOf('value="approve"')).toBeLessThan(
+      html.indexOf('value="deny"'),
+    );
     expect(mocks.approveConsent).not.toHaveBeenCalled();
     expect(mocks.completeAuthorization).not.toHaveBeenCalled();
   });
@@ -338,6 +351,20 @@ describe("OAuth 2.1 consent handler & security", () => {
     );
     expect(sandboxed.status).toBe(403);
 
+    // Cross-site POST with omitted Origin is also rejected
+    const crossSiteNoOrigin = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: {
+          "Sec-Fetch-Site": "cross-site",
+          Cookie: CONSENT_COOKIE,
+        },
+        body: form,
+      }),
+      env,
+    );
+    expect(crossSiteNoOrigin.status).toBe(403);
+
     // Opaque Origin: null without Sec-Fetch-Site: same-origin is still rejected
     const opaqueNoFetchSite = await handleConsentRequest(
       new Request("https://groovectl-mcp.example.com/authorize", {
@@ -351,6 +378,22 @@ describe("OAuth 2.1 consent handler & security", () => {
       env,
     );
     expect(opaqueNoFetchSite.status).toBe(403);
+
+    // Valid same-origin Origin header is allowed
+    await startConsentSession(env);
+    const sameOriginValid = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: {
+          Origin: "https://groovectl-mcp.example.com",
+          "Sec-Fetch-Site": "same-origin",
+          Cookie: CONSENT_COOKIE,
+        },
+        body: form,
+      }),
+      env,
+    );
+    expect(sameOriginValid.status).toBe(302);
 
     // Privacy-stripped Origin: null on verified same-origin submission is allowed
     await startConsentSession(env);

@@ -89,6 +89,19 @@ function requirePositiveInt(
   return value;
 }
 
+function assertOptionalPositiveNumber(
+  value: number | undefined,
+  fieldName: string,
+): void {
+  if (value !== undefined && (!Number.isFinite(value) || value <= 0)) {
+    throw new AppError({
+      kind: "usage",
+      code: "GROOVECTL_INVALID_ARGUMENTS",
+      message: `${fieldName} must be a positive number.`,
+    });
+  }
+}
+
 function requireNonEmptyString(
   value: string | undefined,
   fieldName: string,
@@ -275,7 +288,7 @@ export function createDiscogsMcpServer(
         page: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Page number (1-based). Do not combine with all=true."),
         perPage: z
@@ -404,7 +417,7 @@ export function createDiscogsMcpServer(
         releaseId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .describe("Numeric Discogs Release ID (not a Master ID)."),
         currency: currencyEnum
           .optional()
@@ -459,7 +472,7 @@ export function createDiscogsMcpServer(
         masterId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .describe("Numeric Discogs Master ID."),
         includeMaster: z
           .boolean()
@@ -489,7 +502,7 @@ export function createDiscogsMcpServer(
         page: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Versions page number (1-based)."),
         perPage: z
@@ -594,11 +607,7 @@ export function createDiscogsMcpServer(
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         entity: z.enum(["artist", "label"]).describe("Entity type to inspect."),
-        id: z
-          .number()
-          .int()
-          .positive()
-          .describe("Numeric Artist ID or Label ID."),
+        id: z.number().int().min(1).describe("Numeric Artist ID or Label ID."),
         includeDetails: z
           .boolean()
           .optional()
@@ -614,7 +623,7 @@ export function createDiscogsMcpServer(
         sortOrder: sortOrderEnum
           .optional()
           .describe("Sort direction for artist releases ('asc' or 'desc')."),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -758,7 +767,7 @@ export function createDiscogsMcpServer(
         releaseId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Release ID (required for action='contains')."),
         query: z
@@ -781,7 +790,7 @@ export function createDiscogsMcpServer(
           .optional()
           .describe("Sort field for action='list'."),
         sortOrder: sortOrderEnum.optional(),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -922,7 +931,7 @@ export function createDiscogsMcpServer(
           .describe(
             "Case-insensitive local text filter across title, artists, labels, catalog numbers, formats, and notes.",
           ),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -1003,10 +1012,10 @@ export function createDiscogsMcpServer(
         listId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Numeric List ID (required for action='list_get')."),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -1079,7 +1088,7 @@ export function createDiscogsMcpServer(
         releaseId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe(
             "Release ID (required for action='stats' and action='price_suggestions').",
@@ -1091,7 +1100,7 @@ export function createDiscogsMcpServer(
           ),
         price: z
           .number()
-          .positive()
+          .nonnegative()
           .optional()
           .describe("Sale price amount (required for action='fee')."),
       },
@@ -1166,13 +1175,13 @@ export function createDiscogsMcpServer(
         releaseId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Release ID (required for action='offers')."),
         listingId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Listing ID (required for action='listing_get')."),
         username: z
@@ -1202,7 +1211,7 @@ export function createDiscogsMcpServer(
           .describe("Minimum sleeve grade for action='offers'."),
         maxPrice: z
           .number()
-          .positive()
+          .nonnegative()
           .optional()
           .describe(
             "Maximum item price for action='offers' (requires currency).",
@@ -1233,7 +1242,7 @@ export function createDiscogsMcpServer(
         sortOrder: sortOrderEnum
           .optional()
           .describe("Sort direction for action='inventory'."),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -1244,6 +1253,7 @@ export function createDiscogsMcpServer(
         switch (args.action) {
           case "offers": {
             const releaseId = requirePositiveInt(args.releaseId, "releaseId");
+            assertOptionalPositiveNumber(args.maxPrice, "maxPrice");
             return await runtime.offers.list(releaseId, {
               ...(args.page === undefined ? {} : { page: args.page }),
               ...(args.perPage === undefined ? {} : { perPage: args.perPage }),
@@ -1372,7 +1382,7 @@ export function createDiscogsMcpServer(
           .describe("Filter archived orders for action='list'."),
         sort: orderSortEnum.optional(),
         sortOrder: sortOrderEnum.optional(),
-        page: z.number().int().positive().optional(),
+        page: z.number().int().min(1).optional(),
         perPage: z.number().int().min(1).max(100).optional(),
         all: z.boolean().optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -1494,7 +1504,7 @@ export function createDiscogsMcpServer(
       },
       inputSchema: {
         action: z.enum(["set", "remove"]).describe("Rating mutation action."),
-        releaseId: z.number().int().positive().describe("Numeric Release ID."),
+        releaseId: z.number().int().min(1).describe("Numeric Release ID."),
         rating: z
           .number()
           .int()
@@ -1593,11 +1603,11 @@ export function createDiscogsMcpServer(
         targetFolderId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Destination folder ID when moving an item via 'update'."),
-        releaseId: z.number().int().positive().optional(),
-        instanceId: z.number().int().positive().optional(),
+        releaseId: z.number().int().min(1).optional(),
+        instanceId: z.number().int().min(1).optional(),
         rating: z
           .number()
           .int()
@@ -1614,7 +1624,7 @@ export function createDiscogsMcpServer(
         fieldId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe(
             "Real custom field ID from discogs_collection_read(action='fields') for 'note_set'.",
@@ -1901,7 +1911,7 @@ export function createDiscogsMcpServer(
         action: z
           .enum(["add", "update", "remove"])
           .describe("Wantlist action."),
-        releaseId: z.number().int().positive().describe("Numeric Release ID."),
+        releaseId: z.number().int().min(1).describe("Numeric Release ID."),
         rating: z
           .number()
           .int()
@@ -2016,13 +2026,13 @@ export function createDiscogsMcpServer(
         releaseId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Release ID (required for action='create')."),
         listingId: z
           .number()
           .int()
-          .positive()
+          .min(1)
           .optional()
           .describe("Listing ID (required for 'update' and 'delete')."),
         condition: z
@@ -2039,7 +2049,7 @@ export function createDiscogsMcpServer(
           ),
         price: z
           .number()
-          .positive()
+          .nonnegative()
           .optional()
           .describe("Listing price in your Discogs seller currency."),
         status: z
@@ -2051,7 +2061,7 @@ export function createDiscogsMcpServer(
         externalId: z.string().optional(),
         location: z.string().optional(),
         weight: z.number().nonnegative().optional(),
-        formatQuantity: z.number().int().positive().optional(),
+        formatQuantity: z.number().int().min(1).optional(),
         dryRun: z
           .boolean()
           .optional()
@@ -2157,6 +2167,7 @@ export function createDiscogsMcpServer(
             }
             case "update": {
               const listingId = requirePositiveInt(args.listingId, "listingId");
+              assertOptionalPositiveNumber(args.price, "price");
               const patch = {
                 ...(normalizedCondition === undefined
                   ? {}

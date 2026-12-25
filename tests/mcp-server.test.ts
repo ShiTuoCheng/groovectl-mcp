@@ -639,5 +639,174 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
       mockFetch,
     );
     expect(parseToolPayload(blankOrderMsg.json).isError).toBe(true);
+
+    // Zero price / maxPrice rejected at runtime without emitting exclusiveMinimum
+    const zeroFee = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 55,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_pricing",
+          arguments: { action: "fee", price: 0, currency: "USD" },
+        },
+      },
+      mockFetch,
+    );
+    expect(parseToolPayload(zeroFee.json).isError).toBe(true);
+
+    const zeroMaxPrice = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 56,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_browse",
+          arguments: {
+            action: "offers",
+            releaseId: 1930553,
+            currency: "USD",
+            maxPrice: 0,
+          },
+        },
+      },
+      mockFetch,
+    );
+    expect(parseToolPayload(zeroMaxPrice.json).isError).toBe(true);
+    expect(
+      (parseToolPayload(zeroMaxPrice.json).data["error"] as { code: string })
+        .code,
+    ).toBe("GROOVECTL_INVALID_ARGUMENTS");
+
+    const zeroListingUpdatePrice = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 57,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_listing_write",
+          arguments: {
+            action: "update",
+            listingId: 888,
+            price: 0,
+            dryRun: true,
+          },
+        },
+      },
+      mockFetch,
+    );
+    expect(parseToolPayload(zeroListingUpdatePrice.json).isError).toBe(true);
+    expect(
+      (
+        parseToolPayload(zeroListingUpdatePrice.json).data["error"] as {
+          code: string;
+        }
+      ).code,
+    ).toBe("GROOVECTL_INVALID_ARGUMENTS");
+  });
+
+  it("emits zero exclusiveMinimum keywords across all 15 tool JSON schemas for Gemini compatibility", async () => {
+    const toolsResp = await postMcp({
+      jsonrpc: "2.0",
+      id: 60,
+      method: "tools/list",
+      params: {},
+    });
+    expect(toolsResp.status).toBe(200);
+    const tools = (
+      toolsResp.json["result"] as {
+        tools: Array<{ name: string; inputSchema: Record<string, unknown> }>;
+      }
+    ).tools;
+    expect(tools).toHaveLength(15);
+
+    const foundExclusiveMinimum: string[] = [];
+    const scanSchema = (node: unknown, path: string): void => {
+      if (node === null || typeof node !== "object" || Array.isArray(node)) {
+        return;
+      }
+      for (const [key, value] of Object.entries(
+        node as Record<string, unknown>,
+      )) {
+        if (key === "exclusiveMinimum") {
+          foundExclusiveMinimum.push(path);
+        }
+        if (
+          key === "properties" &&
+          value !== null &&
+          typeof value === "object" &&
+          !Array.isArray(value)
+        ) {
+          for (const [propName, propSchema] of Object.entries(
+            value as Record<string, unknown>,
+          )) {
+            scanSchema(propSchema, `${path}.${propName}`);
+          }
+        } else {
+          scanSchema(value, `${path}.${key}`);
+        }
+      }
+    };
+
+    for (const tool of tools) {
+      scanSchema(tool.inputSchema, tool.name);
+    }
+    expect(foundExclusiveMinimum).toEqual([]);
+  });
+
+  it("accepts JSON-compatible Accept headers on POST /mcp while still rejecting explicit non-JSON Accept with 406", async () => {
+    const pingBody = JSON.stringify({
+      jsonrpc: "2.0",
+      id: 70,
+      method: "ping",
+    });
+
+    for (const acceptHeader of [
+      "application/json",
+      "*/*",
+      "application/*",
+      "APPLICATION/JSON",
+      undefined,
+    ]) {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+      };
+      if (acceptHeader !== undefined) {
+        headers["Accept"] = acceptHeader;
+      }
+      const response = await handleMcpRequest(
+        new Request("https://groovectl-mcp.example.com/mcp", {
+          method: "POST",
+          headers,
+          body: pingBody,
+        }),
+        TEST_ENV,
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        jsonrpc: "2.0",
+        id: 70,
+        result: {},
+      });
+    }
+
+    for (const rejectedAccept of [
+      "text/plain",
+      "text/event-stream",
+      "application/json;q=0, */*",
+    ]) {
+      const response = await handleMcpRequest(
+        new Request("https://groovectl-mcp.example.com/mcp", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: rejectedAccept,
+          },
+          body: pingBody,
+        }),
+        TEST_ENV,
+      );
+      expect(response.status).toBe(406);
+    }
   });
 });

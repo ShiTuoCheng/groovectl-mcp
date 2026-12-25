@@ -6,6 +6,70 @@ import {
   type DiscogsMcpServerOptions,
 } from "./server.js";
 
+function parseQuality(params: readonly string[]): number {
+  for (const param of params) {
+    const [rawKey, rawVal] = param.split("=");
+    if (rawKey?.trim() === "q" && rawVal !== undefined) {
+      const parsed = Number.parseFloat(rawVal.trim());
+      return Number.isFinite(parsed) ? parsed : 1;
+    }
+  }
+  return 1;
+}
+
+function acceptsJsonMediaType(rawAccept: string | null): boolean {
+  if (rawAccept === null || rawAccept.trim().length === 0) {
+    return true;
+  }
+
+  let jsonQ: number | undefined;
+  let appWildcardQ: number | undefined;
+  let anyWildcardQ: number | undefined;
+
+  for (const rawEntry of rawAccept.split(",")) {
+    const parts = rawEntry.trim().toLowerCase().split(";");
+    const mediaType = parts[0]?.trim() ?? "";
+    if (mediaType.length === 0) continue;
+    const q = parseQuality(parts.slice(1));
+    if (mediaType === "application/json") {
+      jsonQ = jsonQ === undefined ? q : Math.max(jsonQ, q);
+    } else if (mediaType === "application/*") {
+      appWildcardQ = appWildcardQ === undefined ? q : Math.max(appWildcardQ, q);
+    } else if (mediaType === "*/*") {
+      anyWildcardQ = anyWildcardQ === undefined ? q : Math.max(anyWildcardQ, q);
+    }
+  }
+
+  if (jsonQ !== undefined) return jsonQ > 0;
+  if (appWildcardQ !== undefined) return appWildcardQ > 0;
+  if (anyWildcardQ !== undefined) return anyWildcardQ > 0;
+  return false;
+}
+
+// Since this stateless transport always answers POST requests with JSON
+// (`enableJsonResponse: true`), normalize JSON-compatible `Accept` headers
+// (missing, `*/*`, `application/*`, or `application/json` without
+// `text/event-stream`) so stricter MCP SDK checks do not return HTTP 406.
+// Explicit non-JSON `Accept` values (e.g. `text/plain` or `text/event-stream`
+// alone) remain untouched and still fail with 406.
+function normalizePostAcceptRequest(request: Request): Request {
+  if (request.method !== "POST") return request;
+  const rawAccept = request.headers.get("accept");
+  if (
+    rawAccept !== null &&
+    rawAccept.includes("application/json") &&
+    rawAccept.includes("text/event-stream")
+  ) {
+    return request;
+  }
+  if (!acceptsJsonMediaType(rawAccept)) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.set("Accept", "application/json, text/event-stream");
+  return new Request(request, { headers });
+}
+
 /**
  * Stateless Streamable HTTP MCP handler for Cloudflare Workers.
  *
@@ -51,7 +115,7 @@ export async function handleMcpRequest(
 
   try {
     await server.connect(transport);
-    return await transport.handleRequest(request);
+    return await transport.handleRequest(normalizePostAcceptRequest(request));
   } finally {
     await transport.close().catch(() => undefined);
     await server.close().catch(() => undefined);

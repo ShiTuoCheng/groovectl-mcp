@@ -42,7 +42,7 @@ function hasConsentBindingCookie(request: Request): boolean {
 const SECURITY_HEADERS: Record<string, string> = {
   "Cache-Control": "no-store",
   "Content-Security-Policy":
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
   "Referrer-Policy": "same-origin",
@@ -193,7 +193,7 @@ function renderShell(title: string, body: string): string {
       font-size: 0.96rem;
       margin-bottom: 16px;
     }
-    .actions { display: flex; gap: 10px; }
+    .actions { display: flex; flex-direction: row-reverse; gap: 10px; }
     button {
       flex: 1;
       padding: 10px 14px;
@@ -280,8 +280,8 @@ function renderConsentPage(
       <label for="passphrase">Personal Owner Passphrase</label>
       <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" required autofocus />
       <div class="actions">
-        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
         <button class="primary" type="submit" name="decision" value="approve">Approve</button>
+        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
       </div>
     </form>`,
   );
@@ -298,8 +298,8 @@ function renderPassphraseRetryPage(handle: string, message: string): string {
       <label for="passphrase">Personal Owner Passphrase</label>
       <input id="passphrase" name="passphrase" type="password" autocomplete="current-password" required autofocus />
       <div class="actions">
-        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
         <button class="primary" type="submit" name="decision" value="approve">Approve</button>
+        <button class="secondary" type="submit" name="decision" value="deny" formnovalidate>Deny</button>
       </div>
     </form>`,
   );
