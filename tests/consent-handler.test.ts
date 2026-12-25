@@ -165,6 +165,7 @@ describe("OAuth 2.1 consent handler & security", () => {
     expect(response.status).toBe(200);
     expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("referrer-policy")).toBe("same-origin");
     expect(response.headers.get("content-security-policy")).toContain(
       "frame-ancestors 'none'",
     );
@@ -321,6 +322,51 @@ describe("OAuth 2.1 consent handler & security", () => {
 
     expect(response.status).toBe(403);
     expect(mocks.approveConsent).not.toHaveBeenCalled();
+
+    // Sandboxed cross-site iframe sends Origin: null + Sec-Fetch-Site: cross-site
+    const sandboxed = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: {
+          Origin: "null",
+          "Sec-Fetch-Site": "cross-site",
+          Cookie: CONSENT_COOKIE,
+        },
+        body: form,
+      }),
+      env,
+    );
+    expect(sandboxed.status).toBe(403);
+
+    // Opaque Origin: null without Sec-Fetch-Site: same-origin is still rejected
+    const opaqueNoFetchSite = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: {
+          Origin: "null",
+          Cookie: CONSENT_COOKIE,
+        },
+        body: form,
+      }),
+      env,
+    );
+    expect(opaqueNoFetchSite.status).toBe(403);
+
+    // Privacy-stripped Origin: null on verified same-origin submission is allowed
+    await startConsentSession(env);
+    const sameOriginNull = await handleConsentRequest(
+      new Request("https://groovectl-mcp.example.com/authorize", {
+        method: "POST",
+        headers: {
+          Origin: "null",
+          "Sec-Fetch-Site": "same-origin",
+          Cookie: CONSENT_COOKIE,
+        },
+        body: form,
+      }),
+      env,
+    );
+    expect(sameOriginNull.status).toBe(302);
   });
 
   it("revokes the consent handle after 5 invalid passphrase attempts", async () => {

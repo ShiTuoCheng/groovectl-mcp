@@ -45,7 +45,7 @@ const SECURITY_HEADERS: Record<string, string> = {
     "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
   "X-Frame-Options": "DENY",
   "X-Content-Type-Options": "nosniff",
-  "Referrer-Policy": "no-referrer",
+  "Referrer-Policy": "same-origin",
 };
 
 export function escapeHtml(value: string): string {
@@ -423,7 +423,16 @@ async function handleAuthorizePost(
 ): Promise<Response> {
   const url = new URL(request.url);
   const originHeader = request.headers.get("Origin");
-  if (originHeader !== null && originHeader !== url.origin) {
+  const secFetchSite = request.headers.get("Sec-Fetch-Site");
+  const isCrossSiteFetch = secFetchSite === "cross-site";
+  const isSameOriginNullOrigin =
+    originHeader === "null" && secFetchSite === "same-origin";
+  if (
+    isCrossSiteFetch ||
+    (originHeader !== null &&
+      originHeader !== url.origin &&
+      !isSameOriginNullOrigin)
+  ) {
     return htmlResponse(
       renderErrorPage(
         "Forbidden Origin",
