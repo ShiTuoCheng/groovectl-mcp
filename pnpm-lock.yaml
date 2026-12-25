@@ -15,8 +15,8 @@ importers:
         specifier: ^1.32.2
         version: 1.32.2(zod@4.6.7)
       groovectl:
-        specifier: file:../crateflow
-        version: file:../crateflow(@types/node@24.19.4)
+        specifier: ^0.3.0
+        version: 0.3.0(@types/node@24.19.4)
       zod:
         specifier: ^4.6.7
         version: 4.6.7
@@ -1433,8 +1433,8 @@ packages:
     resolution: {integrity: sha512-ZUKRh6/kUFoAiTAtTYPZJ3hw9wNxx+BIBOijnlG9PnrJsCcSjs1wyyD6vJpaYtgnzDrKYRSqf3OO6Rfa93xsRg==}
     engines: {node: '>= 0.4'}
 
-  groovectl@file:../crateflow:
-    resolution: {directory: ../crateflow, type: directory}
+  groovectl@0.3.0:
+    resolution: {integrity: sha512-EsepgS4PAfvR0BxMtGgRXGSvhefQeNfkWQvuQwbGGeXCblI9x9h3RTN8unWkpNzd6zWwj7QvWitoW6MTWyN/Eg==}
     engines: {node: '>=24'}
     hasBin: true
 
@@ -3355,7 +3355,7 @@ snapshots:
 
   gopd@1.2.0: {}
 
-  groovectl@file:../crateflow(@types/node@24.19.4):
+  groovectl@0.3.0(@types/node@24.19.4):
     dependencies:
       '@inquirer/prompts': 8.8.1(@types/node@24.19.4)
       '@napi-rs/keyring': 2.1.2

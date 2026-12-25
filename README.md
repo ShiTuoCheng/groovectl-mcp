@@ -2,7 +2,7 @@
 
 通用远程 Discogs MCP Server（Cloudflare Workers + Stateless Streamable HTTP + OAuth 2.1），一套部署同时适配 **Gemini（网页版 & App）**、**Claude（Web / Desktop / Mobile）**、**ChatGPT（网页版 & App）** 以及本地 MCP 客户端。
 
-核心业务逻辑直接复用同级目录 `../crateflow` 导出的纯 Web 标准子路径 **`groovectl/core`**（`DiscogsClient`、各领域 `Service`、Zod schemas 与 `parseMarketplacePage`），并在 Workers 端对 Marketplace 网页商品列表做轻量原生 `fetch` 封装。
+核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.3.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（`DiscogsClient`、各领域 `Service`、Zod schemas 与 `parseMarketplacePage`），并在 Workers 端对 Marketplace 网页商品列表做轻量原生 `fetch` 封装。
 
 ---
 
@@ -27,23 +27,13 @@ Cloudflare Worker (`groovectl-mcp`)
 
 ## 快速开始
 
-### 1. 构建 `crateflow` 的 `groovectl/core`
+### 1. 安装依赖
 
 ```bash
-cd ../crateflow
-pnpm build
-```
-
-> 说明：当前 `package.json` 通过 `"groovectl": "file:../crateflow"` 直接链接本地 `crateflow`。后续 `groovectl` 发布含 `./core` 导出的 npm 版本后，可切换为正式版本号（如 `"^0.3.0"`）。
-
-### 2. 安装依赖
-
-```bash
-cd ../groovectl-mcp
 pnpm install
 ```
 
-### 3. 本地开发与验证
+### 2. 本地开发与验证
 
 ```bash
 cp .dev.vars.example .dev.vars
@@ -59,10 +49,7 @@ pnpm dev     # 启动本地 http://localhost:8787
 
 ## 部署到 Cloudflare Workers（免费额度即可）
 
-> 前置条件：
->
-> 1. 首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。
-> 2. 当前 `package.json` 通过 `file:../crateflow` 链接本地 `groovectl/core`，适合本机直接 `pnpm deploy`；若后续要接 Cloudflare Workers Builds（Git 自动构建），需先将含 `./core` 导出的 `groovectl` 发布到 npm 并改为正式版本号。
+> 前置条件：首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。项目已直接依赖公开 npm 包 `groovectl@^0.3.0`，既可本机 `pnpm deploy`，也可直接接入 Cloudflare Workers Builds。
 
 ### 第一步：登录 Cloudflare 并创建 `OAUTH_KV`
 
@@ -71,12 +58,12 @@ pnpm exec wrangler login
 pnpm exec wrangler kv namespace create OAUTH_KV
 ```
 
-将返回的 KV namespace `id` 填入 [`wrangler.jsonc`](wrangler.jsonc) 中的 `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"`。
+建议将 [`wrangler.jsonc`](wrangler.jsonc) 复制为已被 `.gitignore` 忽略的 `wrangler.local.jsonc`，将返回的 KV namespace `id` 填入其中的 `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"`（避免把个人资源 ID 提交到公共仓库）。
 
 ### 第二步：首次部署 Worker
 
 ```bash
-pnpm deploy
+pnpm deploy:local   # 使用本地 wrangler.local.jsonc（若直接改了 wrangler.jsonc 则运行 pnpm deploy）
 ```
 
 > 安全说明：在配置 `MCP_AUTH_PASSPHRASE` 之前，`/authorize` 会返回 `503 Server Not Configured`，不会放行任何 OAuth 授权。首次部署用于先在 Cloudflare 创建 Worker 实例，随后即可写入 Secrets。
