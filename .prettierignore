@@ -4,3 +4,4 @@ node_modules
 coverage
 pnpm-lock.yaml
 worker-configuration.d.ts
+wrangler.local.jsonc

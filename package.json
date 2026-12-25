@@ -11,6 +11,7 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:local": "wrangler deploy -c wrangler.local.jsonc",
     "deploy:dry-run": "wrangler deploy --dry-run --outdir .wrangler-dist",
     "types": "wrangler types",
     "typecheck": "tsc --noEmit",
