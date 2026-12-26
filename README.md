@@ -1,173 +1,185 @@
-# groovectl-mcp
+# Groovectl MCP
 
-通用远程 Discogs MCP Server（Cloudflare Workers + Stateless Streamable HTTP + OAuth 2.1），一套部署同时适配 **Gemini（网页版 & App）**、**Claude（Web / Desktop / Mobile）**、**ChatGPT（网页版 & App）** 以及本地 MCP 客户端。
+**English** | [简体中文](README.zh-CN.md)
 
-核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.3.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（`DiscogsClient`、各领域 `Service`、Zod schemas 与 `parseMarketplacePage`），并在 Workers 端对 Marketplace 网页商品列表做轻量原生 `fetch` 封装。
+Universal remote Discogs MCP Server on Cloudflare Workers using Stateless Streamable HTTP and OAuth 2.1, powered by `groovectl/core`. One deployment works across **Gemini (Web & App)**, **Claude (Web / Desktop / Mobile)**, **ChatGPT (Web & App)**, and local MCP clients.
 
----
+> This project uses Discogs' API but is not affiliated with, sponsored, or endorsed by Discogs. "Discogs" is a trademark of Zink Media, LLC.
 
-## 架构概览
+## Architecture Overview
+
+Core business logic directly reuses the pure Web-standard **`groovectl/core`** subpath exported by the npm package **`groovectl`** (`^0.3.0`) — including `DiscogsClient`, domain `Service` modules, Zod schemas, and `parseMarketplacePage` — paired with a lightweight native Workers `fetch` wrapper for reading Marketplace release offer pages.
 
 ```text
-Gemini / Claude / ChatGPT / 本地 MCP 客户端
+Gemini / Claude / ChatGPT / Local MCP Clients
           │  Streamable HTTP (POST /mcp) + OAuth 2.1 (PKCE + DCR + Refresh Token)
           ▼
 Cloudflare Worker (`groovectl-mcp`)
   ├── /.well-known/oauth-protected-resource/mcp (RFC 9728)
-  ├── /.well-known/oauth-authorization-server (RFC 8414)
-  ├── /oauth/register & /oauth/token          (RFC 7591 / OAuth 2.1, KV 存储授权)
-  ├── /authorize                              (个人口令确认页，恒定时间校验 + 浏览器绑定 Cookie)
-  └── /mcp                                    (无状态 MCP Server: 15 Tools + 3 Prompts + 内置指令)
+  ├── /.well-known/oauth-authorization-server   (RFC 8414)
+  ├── /oauth/register & /oauth/token            (RFC 7591 / OAuth 2.1, KV-backed grants)
+  ├── /authorize                                (Personal passphrase consent page, constant-time check + browser-binding cookie)
+  └── /mcp                                      (Stateless MCP Server: 15 Tools + 3 Prompts + built-in instructions)
           │
-          ├── groovectl/core  ──▶ https://api.discogs.com (使用 Worker Secret `DISCOGS_TOKEN`)
-          └── Workers fetch   ──▶ https://www.discogs.com/sell/release/<id> (无 Token / 无 Cookie / 不重试)
+          ├── groovectl/core  ──▶ https://api.discogs.com (authenticated with Worker Secret `DISCOGS_TOKEN`)
+          └── Workers fetch   ──▶ https://www.discogs.com/sell/release/<id> (no token / no cookies / no retries)
 ```
 
----
+## Quick Start
 
-## 快速开始
-
-### 1. 安装依赖
+### 1. Install Dependencies
 
 ```bash
 pnpm install
 ```
 
-### 2. 本地开发与验证
+### 2. Local Development and Verification
 
 ```bash
 cp .dev.vars.example .dev.vars
-# 编辑 .dev.vars，填入你的 DISCOGS_TOKEN 和自定义 MCP_AUTH_PASSPHRASE
+# Edit .dev.vars and fill in your DISCOGS_TOKEN and a custom MCP_AUTH_PASSPHRASE
 
 pnpm check   # typecheck + lint + format:check + vitest + wrangler dry-run
-pnpm dev     # 启动本地 http://localhost:8787
+pnpm dev     # Start local server at http://localhost:8787
 ```
 
-访问 `http://localhost:8787/health` 可确认服务健康状态。
+Visit `http://localhost:8787/health` to confirm the service is healthy.
 
----
+## Deploy to Cloudflare Workers (Free Tier Compatible)
 
-## 部署到 Cloudflare Workers（免费额度即可）
+> Prerequisite: If your account is using Cloudflare Workers for the first time, open [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) once to initialize your `workers.dev` subdomain (otherwise the first deployment fails with `code 10007`). This project depends directly on the public npm package `groovectl@^0.3.0`, so you can deploy locally with `pnpm deploy` or connect it directly to Cloudflare Workers Builds.
 
-> 前置条件：首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。项目已直接依赖公开 npm 包 `groovectl@^0.3.0`，既可本机 `pnpm deploy`，也可直接接入 Cloudflare Workers Builds。
-
-### 第一步：登录 Cloudflare 并创建 `OAUTH_KV`
+### Step 1: Log in to Cloudflare and Create `OAUTH_KV`
 
 ```bash
 pnpm exec wrangler login
 pnpm exec wrangler kv namespace create OAUTH_KV
 ```
 
-建议将 [`wrangler.jsonc`](wrangler.jsonc) 复制为已被 `.gitignore` 忽略的 `wrangler.local.jsonc`，将返回的 KV namespace `id` 填入其中的 `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"`（避免把个人资源 ID 提交到公共仓库）。
+Copy [`wrangler.jsonc`](wrangler.jsonc) to `wrangler.local.jsonc` (already ignored by `.gitignore`) and replace `"id": "REPLACE_WITH_YOUR_OAUTH_KV_ID"` with the returned KV namespace `id` so personal resource IDs are not committed to a public repository.
 
-### 第二步：首次部署 Worker
+### Step 2: Initial Worker Deployment
 
 ```bash
-pnpm deploy:local   # 使用本地 wrangler.local.jsonc（若直接改了 wrangler.jsonc 则运行 pnpm deploy）
+pnpm deploy:local   # Uses local wrangler.local.jsonc (run pnpm deploy instead if you edited wrangler.jsonc directly)
 ```
 
-> 安全说明：在配置 `MCP_AUTH_PASSPHRASE` 之前，`/authorize` 会返回 `503 Server Not Configured`，不会放行任何 OAuth 授权。首次部署用于先在 Cloudflare 创建 Worker 实例，随后即可写入 Secrets。
+> Security note: Until `MCP_AUTH_PASSPHRASE` is configured, `/authorize` returns `503 Server Not Configured` and refuses all OAuth grants. This initial deployment creates the Worker instance on Cloudflare so you can configure Secrets next.
 
-### 第三步：配置 Worker Secrets
+### Step 3: Configure Worker Secrets
 
 ```bash
 pnpm exec wrangler secret put DISCOGS_TOKEN
 pnpm exec wrangler secret put MCP_AUTH_PASSPHRASE
 ```
 
-- `DISCOGS_TOKEN`：你的 Discogs Personal Access Token（可在 Discogs → Settings → Developers 生成）。
-- `MCP_AUTH_PASSPHRASE`：你在浏览器 OAuth 授权确认页输入的个人口令（建议 16 位以上随机字符串）。
-- 可选：如果你绑定了自定义域名，建议在 `wrangler.jsonc` 的 `vars` 中固定 `MCP_RESOURCE_URL`（如 `"https://mcp.yourdomain.com/mcp"`）后再次 `pnpm deploy`。
-- 可选：`DISCOGS_USERNAME` 可显式指定个人 Discogs 用户名以跳过 `/oauth/identity` 查询（未设置时 Worker 会自动在 `OAUTH_KV` 中缓存解析结果 24 小时）。
+- `DISCOGS_TOKEN`: Your Discogs User Token (generated under Discogs → Settings → Developers).
+- `MCP_AUTH_PASSPHRASE`: Your personal passphrase entered on the browser OAuth consent page (a random string of 16+ characters is recommended).
+- Optional: If you attach a custom domain, pin `MCP_RESOURCE_URL` (for example, `"https://mcp.yourdomain.com/mcp"`) under `vars` in `wrangler.jsonc` (or `wrangler.local.jsonc`), then redeploy with `pnpm deploy` (or `pnpm deploy:local`).
+- Optional: Set `DISCOGS_USERNAME` to explicitly specify your Discogs username and skip `/oauth/identity` lookups (when unset, the Worker resolves it automatically and caches the result in `OAUTH_KV` for 24 hours).
 
-部署成功后会获得类似 `https://groovectl-mcp.<你的子域名>.workers.dev` 的地址，你的远程 MCP 入口即为：
+After deployment succeeds, you receive a URL such as `https://groovectl-mcp.<your-subdomain>.workers.dev`. Your remote MCP endpoint is:
 
 ```text
-https://groovectl-mcp.<你的子域名>.workers.dev/mcp
+https://groovectl-mcp.<your-subdomain>.workers.dev/mcp
 ```
 
----
+## Optional: Self-Hosted Clean-IP Egress Relay (Bypassing Shared Cloudflare IP Discogs 429s)
 
-## 可选：自建干净 IP 出口中继（绕过 Cloudflare 共享 IP 的 Discogs 429）
+Some shared Cloudflare Workers egress IPs can trigger upstream HTTP `429` responses from `api.discogs.com` due to neighboring traffic on the same edge node. To forward Worker requests to the Discogs API through your own clean IP (such as a home machine or dedicated VPS), run the repository's built-in zero-dependency Node.js (`>= 24`) relay [`relay/discogs-relay.mjs`](relay/discogs-relay.mjs):
 
-部分 Cloudflare Workers 共享出口 IP 在访问 `api.discogs.com` 时可能因同节点邻居流量触发上游 HTTP 429。如需将 Worker 发往 Discogs API 的请求改由自有干净 IP（如家宽主机或独享 VPS）转发，可直接运行仓库内置的零依赖 Node.js（>= 24）中继 [`relay/discogs-relay.mjs`](relay/discogs-relay.mjs)：
+1. Start the relay on your local machine or VPS (binds only to `127.0.0.1:8788` by default, and enforces `DISCOGS_PROXY_SECRET` length `>= 16` at startup):
 
-1. 在本地主机或 VPS 启动中继（默认仅监听 `127.0.0.1:8788`，启动强制校验 `DISCOGS_PROXY_SECRET` 长度 >= 16）：
    ```bash
    DISCOGS_PROXY_SECRET="your_strong_secret_at_least_16_chars" \
      node relay/discogs-relay.mjs
    ```
-   本地健康检查：`curl http://127.0.0.1:8788/healthz` 返回 `{"status":"ok","service":"groovectl-discogs-relay"}`。
-2. 通过 Cloudflare Tunnel（`cloudflared`）或 HTTPS 反向代理将 `127.0.0.1:8788` 暴露为仅个人使用的 HTTPS 地址（例如 `https://discogs-relay.your-domain.example`）。
-   - 如果没有自定义域名，也可以直接使用内置的 Quick Tunnel 守护脚本 [`relay/run-quick-tunnel.mjs`](relay/run-quick-tunnel.mjs)（适合交给 macOS `launchd` / Linux `systemd` 常驻托管）：
+
+   Local health check: `curl http://127.0.0.1:8788/healthz` returns `{"status":"ok","service":"groovectl-discogs-relay"}`.
+
+2. Expose `127.0.0.1:8788` over a personal-use HTTPS endpoint (for example, `https://discogs-relay.your-domain.example`) using Cloudflare Tunnel (`cloudflared`) or an HTTPS reverse proxy.
+   - If you do not have a custom domain, you can run the built-in Quick Tunnel supervisor script [`relay/run-quick-tunnel.mjs`](relay/run-quick-tunnel.mjs) (suitable for running as a managed daemon under macOS `launchd` or Linux `systemd`):
+
      ```bash
      node relay/run-quick-tunnel.mjs
      ```
-     它会在同进程启动 `127.0.0.1:8788` 中继（自动读取或以 `0600` 权限生成 `~/.config/groovectl-relay/proxy.secret`）、拉起 `cloudflared` Quick Tunnel、等待 `/healthz` 返回 HTTP 200 后，自动将 `DISCOGS_PROXY_SECRET` 与最新的 `DISCOGS_API_BASE_URL` 同步写入 Cloudflare Worker Secrets。
-3. 若采用固定域名与手动配置，请在 Cloudflare Worker 侧配置中继地址与共享密钥：
+
+     It starts the `127.0.0.1:8788` relay in the same process (reading or generating `~/.config/groovectl-relay/proxy.secret` with `0600` permissions), launches a `cloudflared` Quick Tunnel, waits until `/healthz` returns HTTP `200`, and automatically syncs `DISCOGS_PROXY_SECRET` and the latest `DISCOGS_API_BASE_URL` into Cloudflare Worker Secrets.
+
+3. If you use a fixed domain with manual configuration, configure the relay URL and shared secret on the Cloudflare Worker side:
+
    ```bash
    pnpm exec wrangler secret put DISCOGS_PROXY_SECRET
    ```
-   并在本地未入库的 `wrangler.local.jsonc`（或 Worker 环境变量）中设置：
-   - `DISCOGS_API_BASE_URL`（必须为 `https:`，本地调试允许 loopback `http:`；默认仍为 `https://api.discogs.com`）
-   - `DISCOGS_USERNAME`（可选，进一步减少 `/oauth/identity` 调用）
 
-> 安全保护：Worker 仅在 `DISCOGS_API_BASE_URL` 指向非默认自定义中继时才附加 `X-Groovectl-Proxy-Secret` 请求头（绝不发送给 `api.discogs.com` 或 Marketplace 网页读取），且所有错误日志与工具返回均会自动脱敏该密钥。中继仅允许转发至 `https://api.discogs.com`，强制恒定时间密钥校验、禁止协议相对路径与反斜杠（防 SSRF）、限制请求体 <= 1 MiB 且剥离 Cookie / `cf-*` / `x-forwarded-*` 等代理头。
+   Then set the following in your untracked `wrangler.local.jsonc` (or Worker environment variables):
+   - `DISCOGS_API_BASE_URL` (must use `https:`, with loopback `http:` allowed for local debugging; defaults to `https://api.discogs.com`)
+   - `DISCOGS_USERNAME` (optional, further reduces `/oauth/identity` calls)
 
----
+> Security safeguards: The Worker attaches the `X-Groovectl-Proxy-Secret` header only when `DISCOGS_API_BASE_URL` points to a non-default custom relay (never sent to `api.discogs.com` or Marketplace web page fetches), and automatically redacts the secret from all error logs and tool responses. The relay forwards strictly to `https://api.discogs.com`, enforces constant-time secret verification, rejects protocol-relative paths and backslashes (SSRF protection), caps request bodies at `<= 1 MiB`, and strips proxy and session headers such as `Cookie`, `cf-*`, and `x-forwarded-*`.
 
-## 客户端接入指南
+## Client Setup Guide
 
-在下列任意客户端添加 **Remote MCP Server**，URL 填写 `https://groovectl-mcp.<你的子域名>.workers.dev/mcp`，认证方式选择 **OAuth**（自动通过 `/.well-known/oauth-protected-resource` 完成发现与动态客户端注册）。首次连接会跳转至 `/authorize`，输入你的 `MCP_AUTH_PASSPHRASE` 点击 **Approve** 即可完成授权并自动续期：
+Add a **Remote MCP Server** in any of the clients below using `https://groovectl-mcp.<your-subdomain>.workers.dev/mcp` as the URL and **OAuth** as the authentication method (discovery and Dynamic Client Registration happen automatically via `/.well-known/oauth-protected-resource`). On first connection, your browser redirects to `/authorize`; enter your `MCP_AUTH_PASSPHRASE` and click **Approve** to complete authorization and enable automatic renewal:
 
-- **ChatGPT（网页版 & App）**：Settings → Connectors / Apps → Add MCP Server → 填入 `/mcp` URL → OAuth 登录。
-- **Claude（Web / Desktop / Mobile）**：Settings → Connectors → Add custom connector → 填入 `/mcp` URL → OAuth 授权。
-- **Gemini（网页版 & App）**：打开 [gemini.google.com](https://gemini.google.com) → **Settings → Connected Apps → Custom apps → Add a custom app**（或前往 [gemini.google.com/devmode](https://gemini.google.com/devmode) 开发者模式测试），填入 `/mcp` URL 并完成 OAuth 授权；绑定后网页版与 App 均可直接用 `@应用名` 调用（需个人 Google 账号并开启 Gemini Apps Activity）。
-- **本地开发调试（MCP Inspector）**：
+- **ChatGPT (Web & App)**: Settings → Connectors / Apps → Add MCP Server → enter the `/mcp` URL → sign in with OAuth.
+- **Claude (Web / Desktop / Mobile)**: Settings → Connectors → Add custom connector → enter the `/mcp` URL → authorize with OAuth.
+- **Gemini (Web & App)**: Open [gemini.google.com](https://gemini.google.com) → **Settings → Connected Apps → Custom apps → Add a custom app** (or test in Developer Mode at [gemini.google.com/devmode](https://gemini.google.com/devmode)), enter the `/mcp` URL, and complete OAuth authorization. Once connected, invoke it on both Web and App via `@<app-name>` (requires a personal Google account with Gemini Apps Activity enabled).
+- **Local Debugging (MCP Inspector)**:
+
   ```bash
   npx @modelcontextprotocol/inspector
   ```
-  选择 **Streamable HTTP**，输入 `http://localhost:8787/mcp` 或线上 `/mcp` URL。
 
----
+  Select **Streamable HTTP** and enter `http://localhost:8787/mcp` or your deployed `/mcp` URL.
 
-## 提供的工具与 Prompts
+## Tools and Prompts
 
-### 只读工具（10 个，均标注 `readOnlyHint: true`）
+### Read-Only Tools (10, all annotated with `readOnlyHint: true`)
 
-| 工具名                            | 用途                                                                                                                                  |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `discogs_search`                  | 按关键词、艺人、唱片名、厂牌、编号 (`catno`)、条码 (`barcode`)、国家、年份、格式搜索 Discogs                                          |
-| `discogs_release_get`             | 获取具体 Release 的完整压片信息（格式/克重/折页、厂牌与编号、制作公司、矩阵号/条码、曲目、备注、社区 have/want/评分、最低价与在售数） |
-| `discogs_master_get`              | 获取 Master 元数据，并按国家、格式、厂牌、年份筛选/排序所有版本（含社区 have/want）                                                   |
-| `discogs_artist_or_label`         | 查看 Artist 或 Label 详情及发行目录                                                                                                   |
-| `discogs_collection_read`         | 查看收藏夹列表、自定义字段/下拉选项、是否已拥有某版 (`contains`)、收藏列表（支持本地关键词筛选）、收藏估值                            |
-| `discogs_wantlist_read`           | 查看心愿单（支持本地关键词筛选与有界翻页）                                                                                            |
-| `discogs_user_and_lists`          | 查看用户主页与精选列表（`profile` / `lists` / `list_get`）                                                                            |
-| `discogs_marketplace_pricing`     | 官方 API 行情：`stats`（最低价与在售数）、`price_suggestions`（各品相建议价）、`fee`（卖家手续费估算）                                |
-| `discogs_marketplace_browse`      | 浏览某版在售商品列表（`offers`，尽最大努力网页读取，非 API 验证）、卖家店铺库存（`inventory`）、单件商品 API 核验（`listing_get`）    |
-| `discogs_marketplace_orders_read` | 查看卖家订单列表、订单详情与订单消息                                                                                                  |
+| Tool                              | Purpose                                                                                                                                                                                                                                    |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `discogs_search`                  | Search Discogs by query, artist, release title, label, catalog number (`catno`), barcode (`barcode`), country, year, or format                                                                                                             |
+| `discogs_release_get`             | Get complete pressing details for a specific release (format/weight/gatefold, labels and catalog numbers, pressing companies, matrix/runout and barcodes, tracklist, notes, community have/want/rating, lowest price, and number for sale) |
+| `discogs_master_get`              | Fetch master metadata and filter/sort all pressing versions by country, format, label, and year (including community have/want counts)                                                                                                     |
+| `discogs_artist_or_label`         | Inspect Artist or Label profiles and release catalogs                                                                                                                                                                                      |
+| `discogs_collection_read`         | List collection folders and custom fields/options, check ownership of a release (`contains`), browse collection items (with local keyword filtering), and view collection value estimates                                                  |
+| `discogs_wantlist_read`           | Browse your wantlist (with local keyword filtering and bounded pagination)                                                                                                                                                                 |
+| `discogs_user_and_lists`          | View user profiles and curated lists (`profile` / `lists` / `list_get`)                                                                                                                                                                    |
+| `discogs_marketplace_pricing`     | Official API pricing: `stats` (lowest price and number for sale), `price_suggestions` (price suggestions by condition grade), and `fee` (seller fee estimate)                                                                              |
+| `discogs_marketplace_browse`      | Browse release listings for sale (`offers`, best-effort web page fetch, not API-verified), seller storefront inventory (`inventory`), and single-listing API verification (`listing_get`)                                                  |
+| `discogs_marketplace_orders_read` | View seller orders, order details, and order messages                                                                                                                                                                                      |
 
-### 写入工具（5 个，全部支持 `dryRun: true` 预览）
+### Write Tools (5, all supporting `dryRun: true` previews)
 
-| 工具名                              | 用途                                                                                                 |
-| ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| `discogs_release_rating_write`      | 设置（1–5 星）或移除自己的 Release 评分                                                              |
-| `discogs_collection_write`          | 添加/更新/移除收藏副本、创建/重命名/删除自定义文件夹（保护 0/1 系统文件夹）、设置自定义字段/备注     |
-| `discogs_wantlist_write`            | 添加/更新/移除心愿单条目                                                                             |
-| `discogs_marketplace_listing_write` | 创建上架（默认 `Draft`）、合并更新（保留未改动字段，对 `Sold`/`Expired` 强制要求显式状态）、删除上架 |
-| `discogs_marketplace_orders_write`  | 更新卖家订单状态/运费，或发送订单消息                                                                |
+| Tool                                | Purpose                                                                                                                                                                      |
+| ----------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discogs_release_rating_write`      | Set (1–5 stars) or remove your personal rating on a release                                                                                                                  |
+| `discogs_collection_write`          | Add, update, or remove collection copies; create, rename, or delete custom folders (protecting system folders `0` and `1`); set custom fields and notes                      |
+| `discogs_wantlist_write`            | Add, update, or remove wantlist entries                                                                                                                                      |
+| `discogs_marketplace_listing_write` | Create a listing (defaults to `Draft`), merge-update existing listings (preserving unchanged fields and requiring explicit status for `Sold`/`Expired`), or delete a listing |
+| `discogs_marketplace_orders_write`  | Update seller order status or shipping amount, or send an order message                                                                                                      |
 
-### 内置 Prompts（3 个）
+### Built-in Prompts (3)
 
-- `identify_pressing`：按目录号/条码/矩阵号/版本筛选系统化定位具体压片版本
-- `evaluate_market_deal`：结合官方行情、按发货地与品相筛选商品并用官方 API 复核推荐
-- `audit_collection`：巡检收藏文件夹、估值、查重与检索
+- `identify_pressing`: Systematically identify an exact pressing using catalog numbers, barcodes, matrix/runout etchings, and master version filters
+- `evaluate_market_deal`: Combine official market stats and price suggestions, filter listings by ship-from location and condition, and verify recommendations with the official API
+- `audit_collection`: Audit collection folders, valuation, duplicates, and search across owned records
 
----
+## Security and Boundaries
 
-## 安全与边界说明
+- **Single-user personal isolation**: All `/mcp` requests require a valid OAuth 2.1 Bearer Token (authorized by `discogs:read` / `discogs:write` scopes). The consent page enforces `@cloudflare/workers-oauth-provider` built-in single-use handles, a `__Host-` browser-binding cookie, KV active-session pre-checks, brute-force rate limiting (5 attempts per session / 15 failures globally returning `429`), strict CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, and SHA-256 constant-time passphrase verification.
+- **Zero secret leakage**: `DISCOGS_TOKEN`, `MCP_AUTH_PASSPHRASE`, and `DISCOGS_PROXY_SECRET` are stored only in Cloudflare Worker Secrets, never committed to source control or returned to clients, and automatically redacted (`[REDACTED]`) in the error formatting layer.
+- **Explicit boundaries**: Does not place orders, complete checkout, or modify shopping carts; does not convert currencies on its own; does not store historical prices; and does not run background polling or deal monitors. Marketplace web page reads send no token or cookies, do not follow redirects, and immediately stop and fall back to the official API on `403` or anti-bot challenges.
 
-- **个人单用户隔离**：所有 `/mcp` 请求均需有效 OAuth 2.1 Bearer Token（按 `discogs:read` / `discogs:write` Scope 鉴权）；授权页使用 `@cloudflare/workers-oauth-provider` 内置单次句柄 + `__Host-` 浏览器绑定 Cookie + KV 活跃会话前置校验 + 单会话 5 次 / 跨会话 15 次防爆破限流（429）+ 严格 CSP（`frame-ancestors 'none'`）+ `X-Frame-Options: DENY` + SHA-256 恒定时间口令校验。
-- **密钥零泄露**：`DISCOGS_TOKEN` 与 `MCP_AUTH_PASSPHRASE` 仅存于 Cloudflare Worker Secrets，不入库、不返回客户端，并在错误格式化层自动脱敏（`[REDACTED]`）。
-- **明确边界**：不执行下单/结账/修改购物车、不自行换算汇率、不保存历史价格、不运行后台轮询盯盘；Marketplace 网页读取不带 Token/Cookie、不跟随重定向、遇到 403/Challenge 立即停止并回退官方 API。
+## Groovectl Ecosystem
+
+| Repository                                                            | Role                                                                                              |
+| --------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| [`groovectl`](https://github.com/ShiTuoCheng/groovectl)               | Discogs CLI and Web-standard TypeScript core (`groovectl/core`)                                   |
+| [`groovectl-mcp`](https://github.com/ShiTuoCheng/groovectl-mcp)       | Remote Discogs MCP Server on Cloudflare Workers (Streamable HTTP + OAuth 2.1) _(this repository)_ |
+| [`groovectl-skills`](https://github.com/ShiTuoCheng/groovectl-skills) | Agent Skill for operating `groovectl` via natural language                                        |
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE).
