@@ -99,7 +99,12 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
    ```
    本地健康检查：`curl http://127.0.0.1:8788/healthz` 返回 `{"status":"ok","service":"groovectl-discogs-relay"}`。
 2. 通过 Cloudflare Tunnel（`cloudflared`）或 HTTPS 反向代理将 `127.0.0.1:8788` 暴露为仅个人使用的 HTTPS 地址（例如 `https://discogs-relay.your-domain.example`）。
-3. 在 Cloudflare Worker 侧配置中继地址与共享密钥：
+   - 如果没有自定义域名，也可以直接使用内置的 Quick Tunnel 守护脚本 [`relay/run-quick-tunnel.mjs`](relay/run-quick-tunnel.mjs)（适合交给 macOS `launchd` / Linux `systemd` 常驻托管）：
+     ```bash
+     node relay/run-quick-tunnel.mjs
+     ```
+     它会在同进程启动 `127.0.0.1:8788` 中继（自动读取或以 `0600` 权限生成 `~/.config/groovectl-relay/proxy.secret`）、拉起 `cloudflared` Quick Tunnel、等待 `/healthz` 返回 HTTP 200 后，自动将 `DISCOGS_PROXY_SECRET` 与最新的 `DISCOGS_API_BASE_URL` 同步写入 Cloudflare Worker Secrets。
+3. 若采用固定域名与手动配置，请在 Cloudflare Worker 侧配置中继地址与共享密钥：
    ```bash
    pnpm exec wrangler secret put DISCOGS_PROXY_SECRET
    ```

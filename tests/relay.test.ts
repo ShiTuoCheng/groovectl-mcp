@@ -1,5 +1,8 @@
+import fs from "node:fs";
 import http, { type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -9,6 +12,14 @@ import {
   resolveUpstreamUrl,
   verifySecretConstantTime,
 } from "../relay/discogs-relay.mjs";
+import {
+  extractQuickTunnelUrl,
+  loadOrCreateProxySecret,
+  redactValue,
+  resolveWranglerConfig,
+  waitForTunnelDnsViaDoh,
+  waitForTunnelHealth,
+} from "../relay/run-quick-tunnel.mjs";
 
 const TEST_SECRET = "test-discogs-proxy-secret-0123456789";
 
@@ -323,5 +334,124 @@ describe("Discogs clean-IP relay (relay/discogs-relay.mjs)", () => {
     });
     expect(redir.status).toBe(302);
     expect(mockFetch).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Quick Tunnel supervisor helpers (relay/run-quick-tunnel.mjs)", () => {
+  const tempDirs: string[] = [];
+
+  afterEach(() => {
+    while (tempDirs.length > 0) {
+      const dir = tempDirs.pop();
+      if (dir !== undefined) {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    }
+  });
+
+  it("extracts valid trycloudflare.com URLs and ignores api.trycloudflare.com", () => {
+    expect(
+      extractQuickTunnelUrl(
+        "|  https://swift-vinyl-crate-42.trycloudflare.com  |",
+      ),
+    ).toBe("https://swift-vinyl-crate-42.trycloudflare.com");
+    expect(
+      extractQuickTunnelUrl(
+        "INF Requesting https://api.trycloudflare.com/tunnel",
+      ),
+    ).toBeNull();
+    expect(
+      extractQuickTunnelUrl(
+        "https://api.trycloudflare.com then https://clean-egress-relay.trycloudflare.com",
+      ),
+    ).toBe("https://clean-egress-relay.trycloudflare.com");
+    expect(extractQuickTunnelUrl("no url here")).toBeNull();
+  });
+
+  it("loads env secret, auto-generates 0600 secret file when missing, and reuses existing file", () => {
+    expect(loadOrCreateProxySecret({ envSecret: `  ${TEST_SECRET}  ` })).toBe(
+      TEST_SECRET,
+    );
+    expect(() =>
+      loadOrCreateProxySecret({ envSecret: "too-short" }),
+    ).toThrowError(/at least 16/u);
+
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "groovectl-relay-"));
+    tempDirs.push(tmpRoot);
+    const secretFile = path.join(tmpRoot, "nested", "proxy.secret");
+
+    const generated = loadOrCreateProxySecret({ secretFilePath: secretFile });
+    expect(generated).toMatch(/^[0-9a-f]{64}$/u);
+    const fileMode = fs.statSync(secretFile).mode & 0o777;
+    const dirMode = fs.statSync(path.dirname(secretFile)).mode & 0o777;
+    expect(fileMode).toBe(0o600);
+    expect(dirMode).toBe(0o700);
+
+    // Second call reuses the exact persisted secret
+    expect(loadOrCreateProxySecret({ secretFilePath: secretFile })).toBe(
+      generated,
+    );
+  });
+
+  it("resolves wrangler config, redacts secrets, and polls /healthz until HTTP 200", async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "groovectl-cfg-"));
+    tempDirs.push(tmpRoot);
+
+    expect(resolveWranglerConfig({ repoRoot: tmpRoot })).toBe("wrangler.jsonc");
+    fs.writeFileSync(path.join(tmpRoot, "wrangler.local.jsonc"), "{}");
+    expect(resolveWranglerConfig({ repoRoot: tmpRoot })).toBe(
+      "wrangler.local.jsonc",
+    );
+    expect(
+      resolveWranglerConfig({
+        repoRoot: tmpRoot,
+        configuredPath: "custom.jsonc",
+      }),
+    ).toBe("custom.jsonc");
+
+    expect(redactValue(`error leaking ${TEST_SECRET}`, [TEST_SECRET])).toBe(
+      "error leaking [REDACTED]",
+    );
+
+    let calls = 0;
+    const mockFetch = vi.fn<typeof fetch>(() => {
+      calls += 1;
+      if (calls < 3) {
+        return Promise.resolve(new Response("starting", { status: 530 }));
+      }
+      return Promise.resolve(Response.json({ status: "ok" }, { status: 200 }));
+    });
+    const attempts = await waitForTunnelHealth(
+      "https://example-tunnel.trycloudflare.com",
+      {
+        maxAttempts: 5,
+        delayMs: 1,
+        fetchImpl: mockFetch,
+        sleepImpl: () => Promise.resolve(),
+      },
+    );
+    expect(attempts).toBe(3);
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+
+    // DoH preflight waits until Status === 0 with an Answer record
+    let dohCalls = 0;
+    const mockDohFetch = vi.fn<typeof fetch>(() => {
+      dohCalls += 1;
+      if (dohCalls < 2) {
+        return Promise.resolve(Response.json({ Status: 3 }));
+      }
+      return Promise.resolve(
+        Response.json({ Status: 0, Answer: [{ data: "104.16.1.1" }] }),
+      );
+    });
+    expect(
+      await waitForTunnelDnsViaDoh("example-tunnel.trycloudflare.com", {
+        maxAttempts: 5,
+        delayMs: 1,
+        fetchImpl: mockDohFetch,
+        sleepImpl: () => Promise.resolve(),
+      }),
+    ).toBe(true);
+    expect(mockDohFetch).toHaveBeenCalledTimes(2);
   });
 });
