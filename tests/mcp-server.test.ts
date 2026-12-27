@@ -12,7 +12,6 @@ const TEST_ENV = {
 async function postMcp(
   body: unknown,
   fetchMock?: typeof fetch,
-  marketplaceFetchMock?: typeof fetch,
   grantedScopes?: readonly string[],
 ): Promise<{ status: number; json: Record<string, unknown> }> {
   const request = new Request("https://groovectl-mcp.example.com/mcp", {
@@ -25,9 +24,6 @@ async function postMcp(
   });
   const response = await handleMcpRequest(request, TEST_ENV, {
     ...(fetchMock === undefined ? {} : { fetch: fetchMock }),
-    ...(marketplaceFetchMock === undefined
-      ? {}
-      : { marketplaceFetch: marketplaceFetchMock }),
     ...(grantedScopes === undefined ? {} : { grantedScopes }),
   });
   const json = await response.json<Record<string, unknown>>();
@@ -471,7 +467,6 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
         },
       },
       mockFetch,
-      undefined,
       ["discogs:read"],
     );
     expect(parseToolPayload(readResp.json).isError).toBe(false);
@@ -487,7 +482,6 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
         },
       },
       mockFetch,
-      undefined,
       ["discogs:read"],
     );
     const writeParsed = parseToolPayload(writeResp.json);
@@ -560,7 +554,6 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
         },
       },
       mockFetch,
-      undefined,
       [],
     );
     expect(parseToolPayload(noScopeResp.json).isError).toBe(true);
@@ -640,7 +633,7 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
     );
     expect(parseToolPayload(blankOrderMsg.json).isError).toBe(true);
 
-    // Zero price / maxPrice rejected at runtime without emitting exclusiveMinimum
+    // Zero price rejected at runtime without emitting exclusiveMinimum
     const zeroFee = await postMcp(
       {
         jsonrpc: "2.0",
@@ -654,29 +647,6 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
       mockFetch,
     );
     expect(parseToolPayload(zeroFee.json).isError).toBe(true);
-
-    const zeroMaxPrice = await postMcp(
-      {
-        jsonrpc: "2.0",
-        id: 56,
-        method: "tools/call",
-        params: {
-          name: "discogs_marketplace_browse",
-          arguments: {
-            action: "offers",
-            releaseId: 1930553,
-            currency: "USD",
-            maxPrice: 0,
-          },
-        },
-      },
-      mockFetch,
-    );
-    expect(parseToolPayload(zeroMaxPrice.json).isError).toBe(true);
-    expect(
-      (parseToolPayload(zeroMaxPrice.json).data["error"] as { code: string })
-        .code,
-    ).toBe("GROOVECTL_INVALID_ARGUMENTS");
 
     const zeroListingUpdatePrice = await postMcp(
       {
@@ -808,5 +778,305 @@ describe("groovectl-mcp Streamable HTTP protocol", () => {
       );
       expect(response.status).toBe(406);
     }
+  });
+
+  it("exposes only official API actions on discogs_marketplace_browse and rejects action='offers'", async () => {
+    const toolsResp = await postMcp({
+      jsonrpc: "2.0",
+      id: 80,
+      method: "tools/list",
+      params: {},
+    });
+    expect(toolsResp.status).toBe(200);
+    const tools = (
+      toolsResp.json["result"] as {
+        tools: Array<{
+          name: string;
+          description?: string;
+          inputSchema: {
+            properties?: Record<string, { enum?: string[] }>;
+          };
+        }>;
+      }
+    ).tools;
+
+    const browseTool = tools.find(
+      (tool) => tool.name === "discogs_marketplace_browse",
+    );
+    expect(browseTool).toBeDefined();
+    expect(browseTool?.inputSchema.properties?.["action"]?.enum).toEqual([
+      "inventory",
+      "listing_get",
+    ]);
+
+    const propertyNames = Object.keys(browseTool?.inputSchema.properties ?? {});
+    for (const removedProp of [
+      "releaseId",
+      "shipsFrom",
+      "minMedia",
+      "minSleeve",
+      "maxPrice",
+      "minSellerRating",
+      "includeUnavailable",
+      "offerSort",
+    ]) {
+      expect(propertyNames).not.toContain(removedProp);
+    }
+    for (const keptProp of [
+      "action",
+      "listingId",
+      "username",
+      "currency",
+      "inventoryStatus",
+      "inventorySort",
+      "sortOrder",
+      "page",
+      "perPage",
+      "all",
+      "limit",
+    ]) {
+      expect(propertyNames).toContain(keptProp);
+    }
+
+    const mockFetch = vi.fn<typeof fetch>();
+    const rejectedOffers = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 81,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_browse",
+          arguments: { action: "offers", releaseId: 1930553 },
+        },
+      },
+      mockFetch,
+    );
+    const hasRpcError = rejectedOffers.json["error"] !== undefined;
+    const hasToolError =
+      (rejectedOffers.json["result"] as { isError?: boolean } | undefined)
+        ?.isError === true;
+    expect(hasRpcError || hasToolError).toBe(true);
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it("supports official Marketplace pricing (stats/fee) and browse (inventory/listing_get) tools end-to-end", async () => {
+    const seenUrls: string[] = [];
+    const mockFetch = vi.fn<typeof fetch>((input) => {
+      const url = new URL(input instanceof Request ? input.url : String(input));
+      seenUrls.push(`${url.origin}${url.pathname}${url.search}`);
+      expect(url.origin).toBe("https://api.discogs.com");
+
+      if (url.pathname === "/marketplace/stats/1930553") {
+        return Promise.resolve(
+          Response.json({
+            lowest_price: { value: 42.5, currency: "GBP" },
+            num_for_sale: 9,
+            blocked_from_sale: false,
+          }),
+        );
+      }
+      if (url.pathname === "/marketplace/fee/50.00/GBP") {
+        return Promise.resolve(
+          Response.json({
+            value: 4.5,
+            currency: "GBP",
+          }),
+        );
+      }
+      if (url.pathname === "/users/vinyl_shop/inventory") {
+        return Promise.resolve(
+          Response.json({
+            pagination: { page: 1, pages: 1, per_page: 25, items: 1, urls: {} },
+            listings: [
+              {
+                id: 9001,
+                status: "For Sale",
+                price: { value: 55, currency: "GBP" },
+                condition: "Near Mint (NM or M-)",
+                sleeve_condition: "Very Good Plus (VG+)",
+                ships_from: "United Kingdom",
+                seller: { username: "vinyl_shop", stats: { rating: 100 } },
+                release: {
+                  id: 1930553,
+                  description: "Traffic - Mr. Fantasy",
+                  artist: "Traffic",
+                  title: "Mr. Fantasy",
+                  format: "LP, Album",
+                  catalog_number: "ILPS 9061",
+                  year: 1971,
+                },
+                resource_url:
+                  "https://api.discogs.com/marketplace/listings/9001",
+                uri: "https://www.discogs.com/sell/item/9001",
+              },
+            ],
+          }),
+        );
+      }
+      if (url.pathname === "/marketplace/listings/9001") {
+        return Promise.resolve(
+          Response.json({
+            id: 9001,
+            status: "For Sale",
+            price: { value: 55, currency: "GBP" },
+            condition: "Near Mint (NM or M-)",
+            sleeve_condition: "Very Good Plus (VG+)",
+            ships_from: "United Kingdom",
+            seller: { username: "vinyl_shop", stats: { rating: 100 } },
+            release: { id: 1930553, description: "Traffic - Mr. Fantasy" },
+            resource_url: "https://api.discogs.com/marketplace/listings/9001",
+            uri: "https://www.discogs.com/sell/item/9001",
+          }),
+        );
+      }
+      return Promise.reject(new Error(`Unexpected URL: ${url.href}`));
+    });
+
+    const statsResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 82,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_pricing",
+          arguments: { action: "stats", releaseId: 1930553, currency: "GBP" },
+        },
+      },
+      mockFetch,
+    );
+    const statsParsed = parseToolPayload(statsResp.json);
+    expect(statsParsed.isError).toBe(false);
+    expect(statsParsed.data["stats"]).toEqual({
+      releaseId: 1930553,
+      lowestPrice: { value: 42.5, currency: "GBP" },
+      numForSale: 9,
+      blockedFromSale: false,
+      resourceUrl: "https://api.discogs.com/marketplace/stats/1930553",
+      marketplaceUrl: "https://www.discogs.com/sell/release/1930553",
+    });
+
+    const feeResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 83,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_pricing",
+          arguments: { action: "fee", price: 50, currency: "GBP" },
+        },
+      },
+      mockFetch,
+    );
+    const feeParsed = parseToolPayload(feeResp.json);
+    expect(feeParsed.isError).toBe(false);
+    expect(feeParsed.data["fee"]).toEqual({ value: 4.5, currency: "GBP" });
+
+    const invResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 84,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_browse",
+          arguments: {
+            action: "inventory",
+            username: "vinyl_shop",
+            inventoryStatus: "For Sale",
+            perPage: 25,
+          },
+        },
+      },
+      mockFetch,
+    );
+    const invParsed = parseToolPayload(invResp.json);
+    expect(invParsed.isError).toBe(false);
+    expect(invParsed.data["username"]).toBe("vinyl_shop");
+    expect((invParsed.data["items"] as Array<{ id: number }>)[0]?.id).toBe(
+      9001,
+    );
+
+    const listingResp = await postMcp(
+      {
+        jsonrpc: "2.0",
+        id: 85,
+        method: "tools/call",
+        params: {
+          name: "discogs_marketplace_browse",
+          arguments: {
+            action: "listing_get",
+            listingId: 9001,
+            currency: "GBP",
+          },
+        },
+      },
+      mockFetch,
+    );
+    const listingParsed = parseToolPayload(listingResp.json);
+    expect(listingParsed.isError).toBe(false);
+    expect(listingParsed.data["meta"]).toEqual({
+      source: "official_api",
+      apiVerified: true,
+    });
+    expect(
+      (listingParsed.data["listing"] as { id: number; status: string }).id,
+    ).toBe(9001);
+    expect(seenUrls).toHaveLength(4);
+  });
+
+  it("keeps server instructions and evaluate_market_deal prompt strictly official-API-only", async () => {
+    expect(GROOVECTL_MCP_INSTRUCTIONS).toContain("official Discogs API");
+    expect(GROOVECTL_MCP_INSTRUCTIONS).toContain("marketplaceUrl");
+    expect(GROOVECTL_MCP_INSTRUCTIONS).not.toContain('action="offers"');
+    expect(GROOVECTL_MCP_INSTRUCTIONS).not.toContain(
+      "GROOVECTL_MARKETPLACE_WEB_BLOCKED",
+    );
+    expect(GROOVECTL_MCP_INSTRUCTIONS).not.toContain("website_best_effort");
+
+    const promptsResp = await postMcp({
+      jsonrpc: "2.0",
+      id: 86,
+      method: "prompts/list",
+      params: {},
+    });
+    const prompts = (
+      promptsResp.json["result"] as {
+        prompts: Array<{
+          name: string;
+          arguments?: Array<{ name: string }>;
+        }>;
+      }
+    ).prompts;
+    const marketPrompt = prompts.find((p) => p.name === "evaluate_market_deal");
+    expect(marketPrompt).toBeDefined();
+    const argNames = (marketPrompt?.arguments ?? []).map((arg) => arg.name);
+    expect(argNames).toEqual(["releaseId", "currency", "listingId"]);
+
+    const promptGetResp = await postMcp({
+      jsonrpc: "2.0",
+      id: 87,
+      method: "prompts/get",
+      params: {
+        name: "evaluate_market_deal",
+        arguments: {
+          releaseId: "1930553",
+          currency: "GBP",
+          listingId: "9001",
+        },
+      },
+    });
+    expect(promptGetResp.status).toBe(200);
+    const promptText =
+      (
+        promptGetResp.json["result"] as {
+          messages: Array<{ content: { text: string } }>;
+        }
+      ).messages[0]?.content.text ?? "";
+    expect(promptText).toContain("stats");
+    expect(promptText).toContain("price_suggestions");
+    expect(promptText).toContain("listing_get");
+    expect(promptText).toContain("9001");
+    expect(promptText).toContain("marketplaceUrl");
+    expect(promptText).not.toContain("action='offers'");
+    expect(promptText).not.toContain("website reads");
   });
 });

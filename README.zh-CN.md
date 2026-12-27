@@ -2,13 +2,13 @@
 
 [English](README.md) | **简体中文**
 
-基于 Cloudflare Workers 的通用远程 Discogs MCP Server（Stateless Streamable HTTP + OAuth 2.1），由 `groovectl/core` 驱动。一套部署即可同时适配 **Gemini（网页版 & App）**、**Claude（Web / Desktop / Mobile）**、**ChatGPT（网页版 & App）** 以及本地 MCP 客户端。
+基于 Cloudflare Workers 的通用远程 Discogs MCP Server（Stateless Streamable HTTP + OAuth 2.1），由 `groovectl/core` 驱动，全部能力 100% 基于官方 Discogs API 端点（无任何网页抓取）。一套部署即可同时适配 **Gemini（网页版 & App）**、**Claude（Web / Desktop / Mobile）**、**ChatGPT（网页版 & App）** 以及本地 MCP 客户端。
 
 > 本项目使用 Discogs API，但与 Discogs 无关联，亦未获得其赞助或背书。"Discogs" 是 Zink Media, LLC 的商标。
 
 ## 架构概览
 
-核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.3.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（包含 `DiscogsClient`、各领域 `Service`、Zod schemas 与 `parseMarketplacePage`），并在 Workers 端对 Marketplace 网页在售商品列表做轻量原生 `fetch` 封装。
+核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.3.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（包含 `DiscogsClient`、各领域 `Service` 与 Zod schemas），所有请求仅访问官方 Discogs API 端点（`https://api.discogs.com`，或你自建的可选干净 IP 中继）。
 
 ```text
 Gemini / Claude / ChatGPT / 本地 MCP 客户端
@@ -21,8 +21,7 @@ Cloudflare Worker (`groovectl-mcp`)
   ├── /authorize                                (个人口令确认页，恒定时间校验 + 浏览器绑定 Cookie)
   └── /mcp                                      (无状态 MCP Server: 15 Tools + 3 Prompts + 内置指令)
           │
-          ├── groovectl/core  ──▶ https://api.discogs.com (使用 Worker Secret `DISCOGS_TOKEN`)
-          └── Workers fetch   ──▶ https://www.discogs.com/sell/release/<id> (无 Token / 无 Cookie / 不重试)
+          └── groovectl/core  ──▶ https://api.discogs.com（100% 官方 API，使用 Worker Secret `DISCOGS_TOKEN`）
 ```
 
 ## 快速开始
@@ -116,7 +115,7 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
    - `DISCOGS_API_BASE_URL`（必须为 `https:`，本地调试允许 loopback `http:`；默认仍为 `https://api.discogs.com`）
    - `DISCOGS_USERNAME`（可选，进一步减少 `/oauth/identity` 调用）
 
-> 安全保护：Worker 仅在 `DISCOGS_API_BASE_URL` 指向非默认自定义中继时才附加 `X-Groovectl-Proxy-Secret` 请求头（绝不发送给 `api.discogs.com` 或 Marketplace 网页读取），且所有错误日志与工具返回均会自动脱敏该密钥。中继仅允许转发至 `https://api.discogs.com`，强制恒定时间密钥校验、禁止协议相对路径与反斜杠（防 SSRF）、限制请求体 `<= 1 MiB`，且剥离 `Cookie` / `cf-*` / `x-forwarded-*` 等代理头。
+> 安全保护：Worker 仅在 `DISCOGS_API_BASE_URL` 指向非默认自定义中继时才附加 `X-Groovectl-Proxy-Secret` 请求头（绝不直接发送给 `api.discogs.com`），且所有错误日志与工具返回均会自动脱敏该密钥。中继仅允许转发至 `https://api.discogs.com`，强制恒定时间密钥校验、禁止协议相对路径与反斜杠（防 SSRF）、限制请求体 `<= 1 MiB`，且剥离 `Cookie` / `cf-*` / `x-forwarded-*` 等代理头。
 
 ## 客户端接入指南
 
@@ -137,18 +136,18 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
 
 ### 只读工具（10 个，均标注 `readOnlyHint: true`）
 
-| 工具名                            | 用途                                                                                                                                     |
-| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `discogs_search`                  | 按关键词、艺人、唱片名、厂牌、目录号（`catno`）、条码（`barcode`）、国家、年份、格式搜索 Discogs                                         |
-| `discogs_release_get`             | 获取具体发行版本的完整压版信息（格式/克重/折页、厂牌与目录号、制作公司、片芯刻码/条码、曲目、备注、社区 have/want/评分、最低价与在售数） |
-| `discogs_master_get`              | 获取主版本元数据，并按国家、格式、厂牌、年份筛选/排序所有压版版本（含社区 have/want）                                                    |
-| `discogs_artist_or_label`         | 查看艺人（Artist）或厂牌（Label）详情及发行目录                                                                                          |
-| `discogs_collection_read`         | 查看收藏文件夹列表、自定义字段/下拉选项、是否已拥有某发行版本（`contains`）、收藏列表（支持本地关键词筛选）及收藏估值                    |
-| `discogs_wantlist_read`           | 查看心愿单（支持本地关键词筛选与有界翻页）                                                                                               |
-| `discogs_user_and_lists`          | 查看用户主页与精选列表（`profile` / `lists` / `list_get`）                                                                               |
-| `discogs_marketplace_pricing`     | 官方 API 行情：`stats`（最低价与在售数）、`price_suggestions`（各品相参考价）、`fee`（卖家手续费估算）                                   |
-| `discogs_marketplace_browse`      | 浏览某发行版本在售商品列表（`offers`，尽最大努力网页读取，非 API 验证）、卖家店铺库存（`inventory`）、单件商品 API 核验（`listing_get`） |
-| `discogs_marketplace_orders_read` | 查看卖家订单列表、订单详情与订单消息                                                                                                     |
+| 工具名                            | 用途                                                                                                                                                                                                                  |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discogs_search`                  | 按关键词、艺人、唱片名、厂牌、目录号（`catno`）、条码（`barcode`）、国家、年份、格式搜索 Discogs                                                                                                                      |
+| `discogs_release_get`             | 获取具体发行版本的完整压版信息（格式/克重/折页、厂牌与目录号、制作公司、片芯刻码/条码、曲目、备注、社区 have/want/评分、最低价与在售数）                                                                              |
+| `discogs_master_get`              | 获取主版本元数据，并按国家、格式、厂牌、年份筛选/排序所有压版版本（含社区 have/want）                                                                                                                                 |
+| `discogs_artist_or_label`         | 查看艺人（Artist）或厂牌（Label）详情及发行目录                                                                                                                                                                       |
+| `discogs_collection_read`         | 查看收藏文件夹列表、自定义字段/下拉选项、是否已拥有某发行版本（`contains`）、收藏列表（支持本地关键词筛选）及收藏估值                                                                                                 |
+| `discogs_wantlist_read`           | 查看心愿单（支持本地关键词筛选与有界翻页）                                                                                                                                                                            |
+| `discogs_user_and_lists`          | 查看用户主页与精选列表（`profile` / `lists` / `list_get`）                                                                                                                                                            |
+| `discogs_marketplace_pricing`     | 官方 API 行情：`stats`（最低价、在售数、`blockedFromSale` 与供浏览器手动查看的 `marketplaceUrl`）、`price_suggestions`（各品相参考价）、`fee`（卖家手续费估算）                                                       |
+| `discogs_marketplace_browse`      | 官方 API 读取：卖家店铺库存（`inventory`）与按 Listing ID 进行的单件商品核验（`listing_get`）。Discogs 官方 API 不公开按发行版本列出的在售报价列表；请使用 `stats` 返回的 `marketplaceUrl` 在浏览器中手动浏览具体报价 |
+| `discogs_marketplace_orders_read` | 查看卖家订单列表、订单详情与订单消息                                                                                                                                                                                  |
 
 ### 写入工具（5 个，全部支持 `dryRun: true` 预览）
 
@@ -163,14 +162,15 @@ https://groovectl-mcp.<你的子域名>.workers.dev/mcp
 ### 内置 Prompts（3 个）
 
 - `identify_pressing`：按目录号、条码、片芯刻码与主版本筛选系统化定位具体压版
-- `evaluate_market_deal`：结合官方行情与品相参考价，按发货地与品相筛选商品并用官方 API 复核推荐
+- `evaluate_market_deal`：结合官方行情统计与各品相参考价评估市场价值，可选通过官方 API 核验指定 Listing ID，并提供直达 `marketplaceUrl` 供浏览器手动查看
 - `audit_collection`：巡检收藏文件夹、估值、查重与检索
 
 ## 安全与边界说明
 
 - **个人单用户隔离**：所有 `/mcp` 请求均需有效 OAuth 2.1 Bearer Token（按 `discogs:read` / `discogs:write` Scope 鉴权）；授权页使用 `@cloudflare/workers-oauth-provider` 内置单次句柄、`__Host-` 浏览器绑定 Cookie、KV 活跃会话前置校验、单会话 5 次 / 跨会话 15 次防爆破限流（`429`）、严格 CSP（`frame-ancestors 'none'`）、`X-Frame-Options: DENY` 以及 SHA-256 恒定时间口令校验。
 - **密钥零泄露**：`DISCOGS_TOKEN`、`MCP_AUTH_PASSPHRASE` 与 `DISCOGS_PROXY_SECRET` 仅存于 Cloudflare Worker Secrets，不入库、不返回客户端，并在错误格式化层自动脱敏（`[REDACTED]`）。
-- **明确边界**：不执行下单、结账或修改购物车，不自行换算汇率，不保存历史价格，也不运行后台轮询盯盘；Marketplace 网页读取不带 Token 或 Cookie、不跟随重定向，遇到 `403` 或反爬验证（Challenge）时立即停止并回退至官方 API。
+- **100% 官方 Discogs API**：仅调用官方 Discogs API 端点，不包含任何网页抓取。由于 Discogs 官方 API 不公开按发行版本列出的在售报价列表，`discogs_marketplace_pricing`（`stats`）会返回 `marketplaceUrl` 供浏览器手动查看，`discogs_marketplace_browse`（`listing_get`）用于核验指定的 Listing ID。
+- **明确边界**：不抓取 Discogs 网页；不执行下单、结账或修改购物车；不自行换算汇率；不保存历史价格；也不运行后台轮询盯盘。
 
 ## Groovectl 生态项目
 

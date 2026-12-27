@@ -12,8 +12,6 @@ import {
 } from "groovectl/core";
 import { z } from "zod";
 
-import { WorkersMarketplaceOffersReader } from "./offers.js";
-
 export const DEFAULT_USER_AGENT =
   "GroovectlMCP/0.1.0 (+https://github.com/ShiTuoCheng/groovectl)";
 export const DEFAULT_DISCOGS_API_BASE_URL = "https://api.discogs.com";
@@ -190,7 +188,6 @@ export interface DiscogsRuntimeOptions {
   username?: string;
   kv?: Pick<KVNamespace, "get" | "put">;
   fetch?: FetchLike;
-  marketplaceFetch?: FetchLike;
   timeoutMs?: number;
   maxRetries?: number;
   maxRateLimitWaitMs?: number;
@@ -204,7 +201,6 @@ export interface DiscogsRuntime {
   readonly wantlist: WantlistService;
   readonly users: UserService;
   readonly marketplace: MarketplaceService;
-  readonly offers: WorkersMarketplaceOffersReader;
   readonly hasToken: boolean;
   resolveUsername(explicitUsername?: string): Promise<string>;
 }
@@ -257,16 +253,6 @@ export function createDiscogsRuntime(
     wantlist: new WantlistService(client),
     users: new UserService(client),
     marketplace: new MarketplaceService(client),
-    offers: new WorkersMarketplaceOffersReader({
-      ...(options.marketplaceFetch === undefined
-        ? options.fetch === undefined
-          ? {}
-          : { fetch: options.fetch }
-        : { fetch: options.marketplaceFetch }),
-      ...(options.timeoutMs === undefined
-        ? {}
-        : { timeoutMs: options.timeoutMs }),
-    }),
     hasToken: token !== undefined,
     async resolveUsername(explicitUsername?: string): Promise<string> {
       if (

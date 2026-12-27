@@ -5,9 +5,7 @@ import {
   marketplaceCurrencies,
   marketplaceInventorySorts,
   marketplaceListingStatuses,
-  marketplaceOfferSorts,
   marketplaceOrderSorts,
-  mediaGrades,
   normalizeMediaCondition,
   normalizeSleeveCondition,
   type MarketplaceListingWritePayload,
@@ -46,8 +44,6 @@ const READ_ONLY_ANNOTATIONS = {
 } as const;
 
 const currencyEnum = z.enum(marketplaceCurrencies);
-const mediaGradeEnum = z.enum(mediaGrades);
-const offerSortEnum = z.enum(marketplaceOfferSorts);
 const inventorySortEnum = z.enum(marketplaceInventorySorts);
 const listingStatusEnum = z.enum(marketplaceListingStatuses);
 const orderSortEnum = z.enum(marketplaceOrderSorts);
@@ -1080,7 +1076,7 @@ export function createDiscogsMcpServer(
     {
       title: "Get Official Discogs Marketplace Pricing & Fees",
       description:
-        "Official Discogs Marketplace API reads: current lowest price and listing count ('stats'), condition-graded price suggestions ('price_suggestions', requires seller settings on Discogs), or selling fee estimate ('fee'). Prices exclude shipping and taxes.",
+        "Official Discogs Marketplace API reads: current lowestPrice, numForSale, blockedFromSale, and marketplaceUrl for browsing individual offers in a browser ('stats'), condition-graded price suggestions ('price_suggestions', requires seller settings on Discogs), or selling fee estimate ('fee'). Prices exclude shipping and taxes.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         action: z
@@ -1118,7 +1114,7 @@ export function createDiscogsMcpServer(
               );
               return {
                 stats,
-                note: "Current Marketplace snapshot from the official Discogs API. Prices exclude shipping and taxes; null means unknown or unavailable, never zero.",
+                note: "Current Marketplace snapshot from the official Discogs API. Prices exclude shipping and taxes; null means unknown or unavailable, never zero. Use stats.marketplaceUrl to browse individual offers in a browser.",
               };
             }
             case "price_suggestions": {
@@ -1165,20 +1161,14 @@ export function createDiscogsMcpServer(
   server.registerTool(
     "discogs_marketplace_browse",
     {
-      title: "Browse Discogs Marketplace Offers, Inventory & Listings",
+      title: "Browse Discogs Marketplace Inventory & Listings",
       description:
-        "Browse release offers ('offers', best-effort website reader — NOT API-verified), list a seller's inventory ('inventory', official API), or inspect/verify a single listing by Listing ID ('listing_get', official API).",
+        "Official Discogs Marketplace API reads: list a seller's storefront inventory ('inventory') or inspect/verify a known listing by Listing ID ('listing_get'). Discogs's official API does not expose a per-release offer list; use discogs_marketplace_pricing(action='stats') for lowestPrice, numForSale, blockedFromSale, and marketplaceUrl to browse individual offers in a browser.",
       annotations: READ_ONLY_ANNOTATIONS,
       inputSchema: {
         action: z
-          .enum(["offers", "inventory", "listing_get"])
+          .enum(["inventory", "listing_get"])
           .describe("Browse action to run."),
-        releaseId: z
-          .number()
-          .int()
-          .min(1)
-          .optional()
-          .describe("Release ID (required for action='offers')."),
         listingId: z
           .number()
           .int()
@@ -1194,46 +1184,8 @@ export function createDiscogsMcpServer(
         currency: currencyEnum
           .optional()
           .describe(
-            "Currency filter for action='offers' (required with maxPrice) or display currency for action='listing_get'.",
+            "Display currency for action='listing_get' (e.g. USD, GBP, EUR).",
           ),
-        shipsFrom: z
-          .string()
-          .optional()
-          .describe(
-            "Seller shipping country for action='offers' (e.g. 'United Kingdom', 'United States', 'Germany', 'Japan').",
-          ),
-        minMedia: mediaGradeEnum
-          .optional()
-          .describe(
-            "Minimum media grade for action='offers' (e.g. VG+, NM, M).",
-          ),
-        minSleeve: mediaGradeEnum
-          .optional()
-          .describe("Minimum sleeve grade for action='offers'."),
-        maxPrice: z
-          .number()
-          .nonnegative()
-          .optional()
-          .describe(
-            "Maximum item price for action='offers' (requires currency).",
-          ),
-        minSellerRating: z
-          .number()
-          .min(0)
-          .max(100)
-          .optional()
-          .describe(
-            "Minimum seller rating percentage (0–100) for action='offers'.",
-          ),
-        includeUnavailable: z
-          .boolean()
-          .optional()
-          .describe(
-            "Include offers marked unavailable in the reader's region (default false).",
-          ),
-        offerSort: offerSortEnum
-          .optional()
-          .describe("Sort order for action='offers' (default 'price-asc')."),
         inventoryStatus: listingStatusEnum
           .optional()
           .describe("Status filter for action='inventory'."),
@@ -1243,47 +1195,43 @@ export function createDiscogsMcpServer(
         sortOrder: sortOrderEnum
           .optional()
           .describe("Sort direction for action='inventory'."),
-        page: z.number().int().min(1).optional(),
-        perPage: z.number().int().min(1).max(100).optional(),
-        all: z.boolean().optional(),
-        limit: z.number().int().min(1).max(500).optional(),
+        page: z
+          .number()
+          .int()
+          .min(1)
+          .optional()
+          .describe(
+            "Page number for action='inventory' (1-based). Do not combine with all=true.",
+          ),
+        perPage: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe(
+            "Items per page for action='inventory' (default 50, max 100).",
+          ),
+        all: z
+          .boolean()
+          .optional()
+          .describe(
+            "Scan multiple pages of inventory starting from page 1 (bounded by limit).",
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(500)
+          .optional()
+          .describe(
+            "Max items to return for action='inventory' (default 100 when all=true, max 500).",
+          ),
       },
     },
     async (args) =>
       runTool(async () => {
         switch (args.action) {
-          case "offers": {
-            const releaseId = requirePositiveInt(args.releaseId, "releaseId");
-            assertOptionalPositiveNumber(args.maxPrice, "maxPrice");
-            return await runtime.offers.list(releaseId, {
-              ...(args.page === undefined ? {} : { page: args.page }),
-              ...(args.perPage === undefined ? {} : { perPage: args.perPage }),
-              ...(args.all === undefined ? {} : { all: args.all }),
-              ...(args.limit === undefined ? {} : { limit: args.limit }),
-              ...(args.offerSort === undefined ? {} : { sort: args.offerSort }),
-              ...(args.shipsFrom === undefined
-                ? {}
-                : { shipsFrom: args.shipsFrom }),
-              ...(args.currency === undefined
-                ? {}
-                : { currency: args.currency }),
-              ...(args.minMedia === undefined
-                ? {}
-                : { minMedia: args.minMedia }),
-              ...(args.minSleeve === undefined
-                ? {}
-                : { minSleeve: args.minSleeve }),
-              ...(args.maxPrice === undefined
-                ? {}
-                : { maxPrice: args.maxPrice }),
-              ...(args.minSellerRating === undefined
-                ? {}
-                : { minSellerRating: args.minSellerRating }),
-              ...(args.includeUnavailable === undefined
-                ? {}
-                : { includeUnavailable: args.includeUnavailable }),
-            });
-          }
           case "listing_get": {
             const listingId = requirePositiveInt(args.listingId, "listingId");
             return {

@@ -6,12 +6,12 @@ import { z } from "zod";
  * response so Gemini, Claude, ChatGPT, and local MCP clients follow Discogs
  * domain guardrails even without a separate local skill file.
  */
-export const GROOVECTL_MCP_INSTRUCTIONS = `You are connected to groovectl-mcp, a personal Discogs MCP server powered by groovectl/core.
+export const GROOVECTL_MCP_INSTRUCTIONS = `You are connected to groovectl-mcp, a personal Discogs MCP server powered by groovectl/core. All tools use official Discogs API endpoints only (no website scraping).
 
 Key Discogs domain rules:
 1. Master vs Release vs Listing vs Order:
    - A Master groups editions of an album; a Release ID identifies ONE specific pressing/edition.
-   - Collection, wantlist, release ratings, Marketplace stats, price suggestions, and release offers all require a Release ID (never a Master ID).
+   - Collection, wantlist, release ratings, Marketplace stats, and price suggestions all require a Release ID (never a Master ID).
    - A Listing ID identifies one seller's offer (from /sell/item/<id>), not a Release.
    - An Order ID (e.g. 12345-1) identifies a seller order.
    - When given a Discogs URL, inspect the path (/release/, /master/, /artist/, /label/, /lists/, /sell/item/) before using the ID.
@@ -27,11 +27,11 @@ Key Discogs domain rules:
    - Adding a record to the collection does NOT authorize removing it from the wantlist unless asked.
    - Collection value is an estimate, not guaranteed sale proceeds.
 5. Marketplace guardrails:
-   - Official API pricing (discogs_marketplace_pricing): preserve null as unknown/unavailable (never zero), never convert currencies yourself, state that prices exclude shipping/taxes, and treat stats as a current snapshot.
-   - Release offers (discogs_marketplace_browse action="offers") is a BEST-EFFORT WEBSITE READ, NOT an API-verified listing. Always label offers as website reads and note that shippingText is unverified and excluded from item price. Use action="listing_get" for an independent API check on shortlisted listings.
-   - If website offers return GROOVECTL_MARKETPLACE_WEB_BLOCKED (HTTP 403/challenge), stop immediately—do not retry in loops or try to bypass challenges. Fall back to official API stats/price_suggestions/listing_get.
+   - Official API only (no website scraping): Discogs's official API does not expose a per-release offer list.
+   - Pricing & valuation (discogs_marketplace_pricing): use action="stats" (lowestPrice, numForSale, blockedFromSale, marketplaceUrl), action="price_suggestions" (condition-graded reference prices; requires Seller Settings on Discogs), and action="fee" (seller fee estimate). Preserve null as unknown/unavailable (never zero), never convert currencies yourself, state that prices exclude shipping/taxes, and treat stats as a current snapshot. Share stats.marketplaceUrl if the user wants to browse individual offers in their browser.
+   - Storefront inventory & listing verification (discogs_marketplace_browse): use action="inventory" for a seller's storefront listings and action="listing_get" to inspect/verify a specific Listing ID.
    - Seller listing creation defaults to Draft for safety. Updates merge with existing listing fields and refuse Sold/Expired listings unless status is explicitly provided.
-   - Strict boundaries: this server NEVER places orders, checks out, modifies carts, converts currencies, stores historical prices, or runs background price-watch polling.
+   - Strict boundaries: this server NEVER scrapes Discogs web pages, places orders, checks out, modifies carts, converts currencies, stores historical prices, or runs background price-watch polling.
 6. Writes & dry-runs:
    - Every write tool supports dryRun=true for previews. Confirm concrete targets before live For Sale listings, order updates/messages, or destructive deletions, and execute mutations serially.`;
 
@@ -82,48 +82,44 @@ export function registerDiscogsPrompts(server: McpServer): void {
   server.registerPrompt(
     "evaluate_market_deal",
     {
-      title: "Evaluate Marketplace value and shortlist offers",
+      title: "Evaluate Discogs Marketplace value",
       description:
-        "Compare official Discogs pricing stats/suggestions against current best-effort release offers and verify shortlisted listings via the API.",
+        "Evaluate a release's Marketplace pricing using official Discogs API stats and condition-graded price suggestions, and optionally verify a specific Listing ID.",
       argsSchema: {
         releaseId: z
           .string()
           .describe("Numeric Discogs Release ID to evaluate."),
-        buyerCountry: z
-          .string()
-          .optional()
-          .describe(
-            "Preferred seller shipsFrom country (e.g. United Kingdom, United States, Japan, Germany).",
-          ),
         currency: z
           .string()
           .optional()
-          .describe("Preferred Discogs currency code (e.g. GBP, USD, EUR)."),
-        minMedia: z
+          .describe(
+            "Preferred Discogs currency code for stats or listing verification (e.g. GBP, USD, EUR).",
+          ),
+        listingId: z
           .string()
           .optional()
-          .describe("Minimum media grade shorthand (e.g. VG+, NM, M)."),
+          .describe(
+            "Optional known Discogs Listing ID (from /sell/item/<id>) to verify against official benchmarks.",
+          ),
       },
     },
-    ({ releaseId, buyerCountry, currency, minMedia }) => ({
+    ({ releaseId, currency, listingId }) => ({
       messages: [
         {
           role: "user",
           content: {
             type: "text",
             text: [
-              `Evaluate Discogs Marketplace pricing and offers for Release ID ${releaseId}.`,
-              buyerCountry
-                ? `Preferred seller country (shipsFrom): ${buyerCountry}`
-                : "",
+              `Evaluate official Discogs Marketplace pricing for Release ID ${releaseId}.`,
               currency ? `Currency: ${currency}` : "",
-              minMedia ? `Minimum media condition: ${minMedia}` : "",
-              "Workflow:",
+              listingId ? `Listing ID to verify: ${listingId}` : "",
+              "Workflow (official Discogs API only):",
               "1. Call discogs_release_get to confirm the exact pressing.",
-              "2. Call discogs_marketplace_pricing (action='stats' and action='price_suggestions' if available) for an official price benchmark.",
-              "3. Call discogs_marketplace_browse (action='offers') with the requested filters. Label results clearly as best-effort website reads and note shippingText is unverified.",
-              "4. If website access is blocked (HTTP 403), stop immediately and report using official API pricing only.",
-              "5. For the top 1-3 shortlisted offer IDs, run discogs_marketplace_browse (action='listing_get') for independent API verification and recommend the best value copy with direct listing link(s).",
+              "2. Call discogs_marketplace_pricing (action='stats' and action='price_suggestions' if available) for official pricing benchmarks. Preserve null as unknown/unavailable, never convert currencies yourself, and note that prices exclude shipping and taxes.",
+              listingId
+                ? `3. Call discogs_marketplace_browse (action='listing_get', listingId=${listingId}) to verify the specific listing's status, condition, seller rating, shipsFrom, and price against the official benchmarks.`
+                : "3. If the user provides a specific Discogs Listing ID, verify it with discogs_marketplace_browse (action='listing_get').",
+              "4. Summarize the valuation benchmark and share stats.marketplaceUrl so the user can browse individual offers in their browser (Discogs's official API does not expose per-release offer lists).",
             ]
               .filter(Boolean)
               .join("\n"),

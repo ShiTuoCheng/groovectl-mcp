@@ -2,13 +2,13 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-Universal remote Discogs MCP Server on Cloudflare Workers using Stateless Streamable HTTP and OAuth 2.1, powered by `groovectl/core`. One deployment works across **Gemini (Web & App)**, **Claude (Web / Desktop / Mobile)**, **ChatGPT (Web & App)**, and local MCP clients.
+Universal remote Discogs MCP Server on Cloudflare Workers using Stateless Streamable HTTP and OAuth 2.1, powered by `groovectl/core` and 100% official Discogs API endpoints (no website scraping). One deployment works across **Gemini (Web & App)**, **Claude (Web / Desktop / Mobile)**, **ChatGPT (Web & App)**, and local MCP clients.
 
 > This project uses Discogs' API but is not affiliated with, sponsored, or endorsed by Discogs. "Discogs" is a trademark of Zink Media, LLC.
 
 ## Architecture Overview
 
-Core business logic directly reuses the pure Web-standard **`groovectl/core`** subpath exported by the npm package **`groovectl`** (`^0.3.0`) — including `DiscogsClient`, domain `Service` modules, Zod schemas, and `parseMarketplacePage` — paired with a lightweight native Workers `fetch` wrapper for reading Marketplace release offer pages.
+Core business logic directly reuses the pure Web-standard **`groovectl/core`** subpath exported by the npm package **`groovectl`** (`^0.3.0`) — including `DiscogsClient`, domain `Service` modules, and Zod schemas — communicating exclusively with official Discogs API endpoints (`https://api.discogs.com`, or your optional self-hosted clean-IP relay).
 
 ```text
 Gemini / Claude / ChatGPT / Local MCP Clients
@@ -21,8 +21,7 @@ Cloudflare Worker (`groovectl-mcp`)
   ├── /authorize                                (Personal passphrase consent page, constant-time check + browser-binding cookie)
   └── /mcp                                      (Stateless MCP Server: 15 Tools + 3 Prompts + built-in instructions)
           │
-          ├── groovectl/core  ──▶ https://api.discogs.com (authenticated with Worker Secret `DISCOGS_TOKEN`)
-          └── Workers fetch   ──▶ https://www.discogs.com/sell/release/<id> (no token / no cookies / no retries)
+          └── groovectl/core  ──▶ https://api.discogs.com (100% official API, authenticated with Worker Secret `DISCOGS_TOKEN`)
 ```
 
 ## Quick Start
@@ -116,7 +115,7 @@ Some shared Cloudflare Workers egress IPs can trigger upstream HTTP `429` respon
    - `DISCOGS_API_BASE_URL` (must use `https:`, with loopback `http:` allowed for local debugging; defaults to `https://api.discogs.com`)
    - `DISCOGS_USERNAME` (optional, further reduces `/oauth/identity` calls)
 
-> Security safeguards: The Worker attaches the `X-Groovectl-Proxy-Secret` header only when `DISCOGS_API_BASE_URL` points to a non-default custom relay (never sent to `api.discogs.com` or Marketplace web page fetches), and automatically redacts the secret from all error logs and tool responses. The relay forwards strictly to `https://api.discogs.com`, enforces constant-time secret verification, rejects protocol-relative paths and backslashes (SSRF protection), caps request bodies at `<= 1 MiB`, and strips proxy and session headers such as `Cookie`, `cf-*`, and `x-forwarded-*`.
+> Security safeguards: The Worker attaches the `X-Groovectl-Proxy-Secret` header only when `DISCOGS_API_BASE_URL` points to a non-default custom relay (never sent directly to `api.discogs.com`), and automatically redacts the secret from all error logs and tool responses. The relay forwards strictly to `https://api.discogs.com`, enforces constant-time secret verification, rejects protocol-relative paths and backslashes (SSRF protection), caps request bodies at `<= 1 MiB`, and strips proxy and session headers such as `Cookie`, `cf-*`, and `x-forwarded-*`.
 
 ## Client Setup Guide
 
@@ -137,18 +136,18 @@ Add a **Remote MCP Server** in any of the clients below using `https://groovectl
 
 ### Read-Only Tools (10, all annotated with `readOnlyHint: true`)
 
-| Tool                              | Purpose                                                                                                                                                                                                                                    |
-| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `discogs_search`                  | Search Discogs by query, artist, release title, label, catalog number (`catno`), barcode (`barcode`), country, year, or format                                                                                                             |
-| `discogs_release_get`             | Get complete pressing details for a specific release (format/weight/gatefold, labels and catalog numbers, pressing companies, matrix/runout and barcodes, tracklist, notes, community have/want/rating, lowest price, and number for sale) |
-| `discogs_master_get`              | Fetch master metadata and filter/sort all pressing versions by country, format, label, and year (including community have/want counts)                                                                                                     |
-| `discogs_artist_or_label`         | Inspect Artist or Label profiles and release catalogs                                                                                                                                                                                      |
-| `discogs_collection_read`         | List collection folders and custom fields/options, check ownership of a release (`contains`), browse collection items (with local keyword filtering), and view collection value estimates                                                  |
-| `discogs_wantlist_read`           | Browse your wantlist (with local keyword filtering and bounded pagination)                                                                                                                                                                 |
-| `discogs_user_and_lists`          | View user profiles and curated lists (`profile` / `lists` / `list_get`)                                                                                                                                                                    |
-| `discogs_marketplace_pricing`     | Official API pricing: `stats` (lowest price and number for sale), `price_suggestions` (price suggestions by condition grade), and `fee` (seller fee estimate)                                                                              |
-| `discogs_marketplace_browse`      | Browse release listings for sale (`offers`, best-effort web page fetch, not API-verified), seller storefront inventory (`inventory`), and single-listing API verification (`listing_get`)                                                  |
-| `discogs_marketplace_orders_read` | View seller orders, order details, and order messages                                                                                                                                                                                      |
+| Tool                              | Purpose                                                                                                                                                                                                                                                                |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `discogs_search`                  | Search Discogs by query, artist, release title, label, catalog number (`catno`), barcode (`barcode`), country, year, or format                                                                                                                                         |
+| `discogs_release_get`             | Get complete pressing details for a specific release (format/weight/gatefold, labels and catalog numbers, pressing companies, matrix/runout and barcodes, tracklist, notes, community have/want/rating, lowest price, and number for sale)                             |
+| `discogs_master_get`              | Fetch master metadata and filter/sort all pressing versions by country, format, label, and year (including community have/want counts)                                                                                                                                 |
+| `discogs_artist_or_label`         | Inspect Artist or Label profiles and release catalogs                                                                                                                                                                                                                  |
+| `discogs_collection_read`         | List collection folders and custom fields/options, check ownership of a release (`contains`), browse collection items (with local keyword filtering), and view collection value estimates                                                                              |
+| `discogs_wantlist_read`           | Browse your wantlist (with local keyword filtering and bounded pagination)                                                                                                                                                                                             |
+| `discogs_user_and_lists`          | View user profiles and curated lists (`profile` / `lists` / `list_get`)                                                                                                                                                                                                |
+| `discogs_marketplace_pricing`     | Official API pricing: `stats` (lowest price, number for sale, `blockedFromSale`, and `marketplaceUrl` for manual browser lookup), `price_suggestions` (price suggestions by condition grade), and `fee` (seller fee estimate)                                          |
+| `discogs_marketplace_browse`      | Official API reads: seller storefront inventory (`inventory`) and single-listing verification by Listing ID (`listing_get`). Discogs's official API does not expose per-release offer lists; use `stats` for `marketplaceUrl` to browse individual offers in a browser |
+| `discogs_marketplace_orders_read` | View seller orders, order details, and order messages                                                                                                                                                                                                                  |
 
 ### Write Tools (5, all supporting `dryRun: true` previews)
 
@@ -163,14 +162,15 @@ Add a **Remote MCP Server** in any of the clients below using `https://groovectl
 ### Built-in Prompts (3)
 
 - `identify_pressing`: Systematically identify an exact pressing using catalog numbers, barcodes, matrix/runout etchings, and master version filters
-- `evaluate_market_deal`: Combine official market stats and price suggestions, filter listings by ship-from location and condition, and verify recommendations with the official API
+- `evaluate_market_deal`: Evaluate official market stats and condition-graded price suggestions, optionally verify a known Listing ID via the official API, and share the direct `marketplaceUrl` for manual browser lookup
 - `audit_collection`: Audit collection folders, valuation, duplicates, and search across owned records
 
 ## Security and Boundaries
 
 - **Single-user personal isolation**: All `/mcp` requests require a valid OAuth 2.1 Bearer Token (authorized by `discogs:read` / `discogs:write` scopes). The consent page enforces `@cloudflare/workers-oauth-provider` built-in single-use handles, a `__Host-` browser-binding cookie, KV active-session pre-checks, brute-force rate limiting (5 attempts per session / 15 failures globally returning `429`), strict CSP (`frame-ancestors 'none'`), `X-Frame-Options: DENY`, and SHA-256 constant-time passphrase verification.
 - **Zero secret leakage**: `DISCOGS_TOKEN`, `MCP_AUTH_PASSPHRASE`, and `DISCOGS_PROXY_SECRET` are stored only in Cloudflare Worker Secrets, never committed to source control or returned to clients, and automatically redacted (`[REDACTED]`) in the error formatting layer.
-- **Explicit boundaries**: Does not place orders, complete checkout, or modify shopping carts; does not convert currencies on its own; does not store historical prices; and does not run background polling or deal monitors. Marketplace web page reads send no token or cookies, do not follow redirects, and immediately stop and fall back to the official API on `403` or anti-bot challenges.
+- **100% official Discogs API**: Uses official Discogs API endpoints exclusively with zero website scraping. Because Discogs's official API does not expose per-release offer lists, `discogs_marketplace_pricing` (`stats`) returns `marketplaceUrl` for manual browser lookup and `discogs_marketplace_browse` (`listing_get`) verifies specific Listing IDs.
+- **Explicit boundaries**: Does not scrape Discogs web pages; does not place orders, complete checkout, or modify shopping carts; does not convert currencies on its own; does not store historical prices; and does not run background polling or deal monitors.
 
 ## Groovectl Ecosystem
 
