@@ -8,7 +8,7 @@ Universal remote Discogs MCP Server on Cloudflare Workers using Stateless Stream
 
 ## Architecture Overview
 
-Core business logic directly reuses the pure Web-standard **`groovectl/core`** subpath exported by the npm package **`groovectl`** (`^0.3.0`) — including `DiscogsClient`, domain `Service` modules, and Zod schemas — communicating exclusively with official Discogs API endpoints (`https://api.discogs.com`, or your optional self-hosted clean-IP relay).
+Core business logic directly reuses the pure Web-standard **`groovectl/core`** subpath exported by the npm package **`groovectl`** (`^0.4.0`) — including `DiscogsClient`, domain `Service` modules, and Zod schemas — communicating exclusively with official Discogs API endpoints (`https://api.discogs.com`, or your optional self-hosted clean-IP relay).
 
 ```text
 Gemini / Claude / ChatGPT / Local MCP Clients
@@ -46,7 +46,7 @@ Visit `http://localhost:8787/health` to confirm the service is healthy.
 
 ## Deploy to Cloudflare Workers (Free Tier Compatible)
 
-> Prerequisite: If your account is using Cloudflare Workers for the first time, open [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) once to initialize your `workers.dev` subdomain (otherwise the first deployment fails with `code 10007`). This project depends directly on the public npm package `groovectl@^0.3.0`, so you can deploy locally with `pnpm deploy` or connect it directly to Cloudflare Workers Builds.
+> Prerequisite: If your account is using Cloudflare Workers for the first time, open [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) once to initialize your `workers.dev` subdomain (otherwise the first deployment fails with `code 10007`). This project depends directly on the public npm package `groovectl@^0.4.0`, so you can deploy locally with `pnpm deploy` or connect it directly to Cloudflare Workers Builds.
 
 ### Step 1: Log in to Cloudflare and Create `OAUTH_KV`
 

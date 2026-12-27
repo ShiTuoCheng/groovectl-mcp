@@ -8,7 +8,7 @@
 
 ## 架构概览
 
-核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.3.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（包含 `DiscogsClient`、各领域 `Service` 与 Zod schemas），所有请求仅访问官方 Discogs API 端点（`https://api.discogs.com`，或你自建的可选干净 IP 中继）。
+核心业务逻辑直接复用 npm 包 **`groovectl`**（`^0.4.0`）导出的纯 Web 标准子路径 **`groovectl/core`**（包含 `DiscogsClient`、各领域 `Service` 与 Zod schemas），所有请求仅访问官方 Discogs API 端点（`https://api.discogs.com`，或你自建的可选干净 IP 中继）。
 
 ```text
 Gemini / Claude / ChatGPT / 本地 MCP 客户端
@@ -46,7 +46,7 @@ pnpm dev     # 启动本地服务 http://localhost:8787
 
 ## 部署到 Cloudflare Workers（免费额度即可）
 
-> 前置条件：首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。项目已直接依赖公开 npm 包 `groovectl@^0.3.0`，既可本机运行 `pnpm deploy`，也可直接接入 Cloudflare Workers Builds。
+> 前置条件：首次使用 Cloudflare Workers 的账号需要先打开一次 [Cloudflare Dashboard → Workers & Pages](https://dash.cloudflare.com/?to=/:account/workers/workers-and-pages) 初始化 `workers.dev` 子域名（否则首次部署会提示 `code 10007`）。项目已直接依赖公开 npm 包 `groovectl@^0.4.0`，既可本机运行 `pnpm deploy`，也可直接接入 Cloudflare Workers Builds。
 
 ### 第一步：登录 Cloudflare 并创建 `OAUTH_KV`
 
